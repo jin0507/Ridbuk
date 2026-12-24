@@ -1,0 +1,40 @@
+# Readbok
+
+App đọc EPUB và PDF trên Linux, chỉnh được màu giấy vàng và kiểu chữ.
+
+## Cài đặt
+
+```bash
+sudo apt install libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libpoppler-glib-dev
+./install.sh
+```
+
+`install.sh` cài vào `~/.local`, không đổi app mở mặc định.
+
+## Dùng
+
+- Mở sách: nút "Mở sách", kéo thả file, hoặc "Mở bằng" trong trình quản lý file.
+- Lật trang: ← → PageUp PageDown, nút ‹ ›, thanh kéo; EPUB lăn chuột được.
+- F11 toàn màn hình, Esc để thoát.
+- "Aa": màu giấy, độ vàng, độ sáng, màu tự chọn, theme riêng, kiểu chữ (EPUB), thu phóng (PDF).
+
+## Hiệu năng đã đo (2026-12-24)
+
+Bản release, sách mẫu nhỏ, **màn hình ảo Xvfb, vẽ bằng CPU**, máy 20 nhân. Số trên màn hình thật sẽ khác.
+
+| Việc | Kết quả | Mục tiêu |
+|---|---|---|
+| Mở đến thư viện (3 lần) | 0,33–0,59 s | < 1 s |
+| Mở thẳng một PDF / EPUB | 0,36 s / 0,59 s | |
+| Lật trang PDF (trung vị, 4 lần) | 17 ms | < 100 ms |
+| Lật trang EPUB (trung vị, 9 lần) | 29 ms | < 100 ms |
+| Bộ nhớ (PSS, cả tiến trình con) thư viện / PDF / EPUB | 72 / 114 / 248 MB | |
+
+Chưa so với Foliate: chạy thử Foliate sẽ thêm sách mẫu vào thư viện thật của người dùng.
+
+## Phát triển
+
+```bash
+cargo test
+cargo run --example make_samples   # tạo samples/sample.pdf và sample.epub
+```

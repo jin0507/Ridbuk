@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Readbok
+Comment=Đọc sách EPUB và PDF trên giấy vàng
+Exec=readbok %f
+Icon=accessories-dictionary
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/epub+zip;application/pdf;
+StartupNotify=true
+StartupWMClass=io.github.readbok.Readbok

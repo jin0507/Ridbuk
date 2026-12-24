@@ -16,7 +16,7 @@ use libadwaita as adw;
 use crate::reader::epub::EpubReader;
 use crate::reader::pdf::PdfReader;
 use crate::reader::{Format, Location, OpenError, Reader, ReaderEvent, ScreenRect, inspect};
-use crate::store::{Library, Settings, Store};
+use crate::store::{Library, NoteKeeper, Settings, Store};
 use crate::theme::{Appearance, palette};
 use crate::ui::appearance::{AppearancePanel, theme_css};
 use crate::ui::library::LibraryView;
@@ -48,7 +48,10 @@ struct Inner {
     return_button: gtk::Button,
     detail: gtk::Label,
     /// Chỗ con trỏ lần cuối (theo chiều dọc), để tự ẩn thanh.
-    pointer_y: Cell<f64>,
+    pointer_y: Cell<Option<f64>>,
+    note_keeper: RefCell<NoteKeeper>,
+    /// Đang hiện hộp "không lưu được", đừng chồng thêm.
+    save_alert: Cell<bool>,
     last_slide: Cell<Option<Instant>>,
     title: adw::WindowTitle,
     stack: gtk::Stack,
@@ -255,7 +258,9 @@ impl ReaderWindow {
             info_button,
             return_button,
             detail,
-            pointer_y: Cell::new(0.0),
+            pointer_y: Cell::new(None),
+            note_keeper: RefCell::default(),
+            save_alert: Cell::new(false),
             last_slide: Cell::new(None),
             title,
             stack,
@@ -361,7 +366,7 @@ impl ReaderWindow {
         let weak = Rc::downgrade(inner);
         motion.connect_motion(move |_, _, y| {
             if let Some(inner) = weak.upgrade() {
-                inner.pointer_y.set(y);
+                inner.pointer_y.set(Some(y));
                 inner.update_bars();
             }
         });
@@ -465,6 +470,12 @@ impl ReaderWindow {
         inner.window.connect_close_request(move |_| {
             keep.inner.save_library();
             keep.inner.flush_notes();
+            let owed = keep.inner.note_keeper.borrow_mut().retry(&keep.inner.store);
+            if let Err(e) = owed {
+                keep.inner.save_settings();
+                keep.inner.confirm_close(&e);
+                return glib::Propagation::Stop;
+            }
             keep.inner.save_settings();
             glib::Propagation::Proceed
         });
@@ -592,15 +603,15 @@ impl ReaderWindow {
         }));
         inner.load_notes(path, session);
         // Cho người đọc thấy thanh công cụ một lúc rồi mới ẩn.
-        inner.pointer_y.set(0.0);
+        inner.pointer_y.set(Some(0.0));
         inner.update_bars();
         let weak = Rc::downgrade(inner);
         glib::timeout_add_local_once(Duration::from_secs(3), move || {
             if let Some(inner) = weak.upgrade()
                 && inner.session.get() == session
-                && inner.pointer_y.get() == 0.0
+                && inner.pointer_y.get() == Some(0.0)
             {
-                inner.pointer_y.set(f64::MAX / 2.0);
+                inner.pointer_y.set(None);
                 inner.update_bars();
             }
         });
@@ -861,7 +872,7 @@ impl Inner {
             };
             match id {
                 Ok(Ok(id)) => {
-                    let notes = inner.store.load_notes(&id);
+                    let notes = inner.note_keeper.borrow().load(&inner.store, &id);
                     if let Some(current) = inner.current.borrow_mut().as_mut() {
                         current.notes = Some((id, notes));
                     }
@@ -969,12 +980,44 @@ impl Inner {
     fn save_notes_now(&self) {
         self.notes_pending.set(false);
         let result = match self.current.borrow().as_ref().and_then(|c| c.notes.as_ref()) {
-            Some((id, notes)) => self.store.save_notes(id, notes),
+            Some((id, notes)) => self.note_keeper.borrow_mut().save(&self.store, id, notes),
             None => return,
         };
-        if let Err(e) = result {
-            self.alert("Không lưu được ghi chú", &e.to_string());
+        // Bản lỗi được `note_keeper` giữ lại, sẽ ghi lại ở lần lưu sau hoặc khi đóng.
+        match result {
+            Ok(()) => {
+                let _ = self.note_keeper.borrow_mut().retry(&self.store);
+            }
+            Err(e) if !self.save_alert.replace(true) => {
+                let dialog = adw::AlertDialog::new(
+                    Some("Không lưu được ghi chú"),
+                    Some(&format!("{e}\nGhi chú vẫn được giữ và sẽ thử lưu lại.")),
+                );
+                dialog.add_response("ok", "Đóng");
+                let weak = self.this.borrow().clone();
+                dialog.connect_response(None, move |_, _| {
+                    if let Some(inner) = weak.as_ref().and_then(std::rc::Weak::upgrade) {
+                        inner.save_alert.set(false);
+                    }
+                });
+                dialog.present(Some(&self.window));
+            }
+            Err(e) => eprintln!("Không lưu được ghi chú: {e}"),
         }
+    }
+
+    /// Đóng cửa sổ khi còn ghi chú chưa lưu được: hỏi trước.
+    fn confirm_close(&self, error: &std::io::Error) {
+        let dialog = adw::AlertDialog::new(
+            Some("Ghi chú chưa lưu được"),
+            Some(&format!("{error}\nĐóng bây giờ sẽ mất phần chưa lưu.")),
+        );
+        dialog.add_responses(&[("stay", "Ở lại"), ("quit", "Đóng, bỏ ghi chú")]);
+        dialog.set_close_response("stay");
+        dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+        let window = self.window.clone();
+        dialog.connect_response(Some("quit"), move |_, _| window.destroy());
+        dialog.present(Some(&self.window));
     }
 
     /// Tô cửa sổ theo theme hiện tại.

@@ -45,9 +45,9 @@ pub fn position_label(current: u32, total: u32, section_min: f64, total_min: f64
 }
 
 /// Thanh công cụ tự ẩn thì chỉ hiện khi con trỏ sát mép trên hoặc dưới.
-pub fn bars_visible(pointer_y: f64, height: f64, pinned: bool) -> bool {
+pub fn bars_visible(pointer_y: Option<f64>, height: f64, pinned: bool) -> bool {
     const EDGE: f64 = 60.0;
-    pinned || pointer_y < EDGE || pointer_y > height - EDGE
+    pinned || pointer_y.is_some_and(|y| y < EDGE || y > height - EDGE)
 }
 
 #[cfg(test)]
@@ -94,8 +94,11 @@ mod tests {
 
     #[test]
     fn bars_show_near_edges_or_when_pinned() {
-        assert!(bars_visible(10.0, 800.0, false) && bars_visible(790.0, 800.0, false));
-        assert!(!bars_visible(400.0, 800.0, false));
-        assert!(bars_visible(400.0, 800.0, true));
+        assert!(bars_visible(Some(10.0), 800.0, false) && bars_visible(Some(790.0), 800.0, false));
+        assert!(!bars_visible(Some(400.0), 800.0, false));
+        assert!(bars_visible(Some(400.0), 800.0, true));
+        // Con trỏ chưa đụng tới, hoặc đã hết thời gian chào: ẩn.
+        assert!(!bars_visible(None, 800.0, false));
+        assert!(bars_visible(None, 800.0, true));
     }
 }

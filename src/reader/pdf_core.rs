@@ -7,6 +7,7 @@ use gtk4::glib::{self, translate::ToGlibPtr};
 use poppler::ffi;
 
 use crate::notes::PdfRect;
+use crate::reader::pdf_marks::bounds;
 use crate::reader::{Location, OpenError, TocEntry};
 use crate::theme::{Palette, PdfZoom, recolor_argb32};
 
@@ -233,7 +234,7 @@ impl PdfDoc {
             return None;
         }
         let region = page.selected_region(PRECISION, poppler::SelectionStyle::Glyph, &mut area)?;
-        let rects: Vec<PdfRect> = (0..region.num_rectangles())
+        let bands: Vec<PdfRect> = (0..region.num_rectangles())
             .map(|i| region.rectangle(i))
             .filter(|r| r.width() > 0 && r.height() > 0)
             .map(|r| PdfRect {
@@ -243,35 +244,49 @@ impl PdfDoc {
                 height: f64::from(r.height()) / PRECISION,
             })
             .collect();
+        // Vùng của cairo gộp các dòng sát nhau thành một khối, không dùng để gạch chân được.
+        // Lấy các ký tự nằm trong vùng rồi gom lại theo từng dòng.
+        let chosen = layout(&page).map(|chars| {
+            line_rects(chars.into_iter().map(|(c, r)| {
+                let (x, y) = (r.x + r.width / 2.0, r.y + r.height / 2.0);
+                let inside = bands.iter().any(|b| {
+                    (b.x..=b.x + b.width).contains(&x) && (b.y..=b.y + b.height).contains(&y)
+                });
+                // Xuống dòng luôn được giữ để tách dòng.
+                (c, (inside || c == '\n').then_some(r))
+            }))
+        });
+        let rects = chosen.filter(|r| !r.is_empty()).unwrap_or(bands);
         (!rects.is_empty()).then_some((text, rects))
     }
 
-    /// Các chỗ có `query` trên một trang: đoạn chữ xung quanh và khung của nó (gốc trên-trái).
+    /// Các chỗ có `query` trên một trang: đoạn chữ xung quanh và khung từng dòng của nó.
+    /// Tìm trên chữ của trang, nên thấy cả câu bị xuống dòng.
     pub fn find(&self, page: u32, query: &str) -> Vec<(String, Vec<PdfRect>)> {
-        let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
         let Some(page) = i32::try_from(page).ok().and_then(|p| self.doc.page(p)) else {
             return Vec::new();
         };
-        if query.is_empty() {
+        let needle: Vec<char> = fold(query.trim().chars()).into_iter().map(|(c, _)| c).collect();
+        let Some(chars) = layout(&page).filter(|_| !needle.is_empty()) else {
             return Vec::new();
+        };
+        let folded = fold(chars.iter().map(|(c, _)| *c));
+        let mut hits = Vec::new();
+        let mut at = 0;
+        while at + needle.len() <= folded.len() {
+            if !folded[at..at + needle.len()].iter().map(|(c, _)| c).eq(needle.iter()) {
+                at += 1;
+                continue;
+            }
+            let (from, to) = (folded[at].1, folded[at + needle.len() - 1].1);
+            let around = &chars[from.saturating_sub(30)..(to + 31).min(chars.len())];
+            let excerpt: String = around.iter().map(|(c, _)| *c).collect();
+            let excerpt = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+            let rects = line_rects(chars[from..=to].iter().map(|(c, r)| (*c, Some(*r))));
+            hits.push((excerpt, rects));
+            at += needle.len();
         }
-        let (_, height) = page.size();
-        let text = page.text().map(String::from).unwrap_or_default();
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut excerpts = excerpts(&text, &query).into_iter();
-        page.find_text(&query)
-            .into_iter()
-            .map(|r| {
-                // Poppler trả khung tìm kiếm theo gốc dưới-trái của PDF.
-                let rect = PdfRect {
-                    x: r.x1(),
-                    y: height - r.y2(),
-                    width: r.x2() - r.x1(),
-                    height: r.y2() - r.y1(),
-                };
-                (excerpts.next().unwrap_or_else(|| query.clone()), vec![rect])
-            })
-            .collect()
+        hits
     }
 
     pub fn render_or_placeholder(
@@ -313,25 +328,57 @@ fn placeholder(view_w: i32, view_h: i32, recolor: Option<&Palette>) -> Result<Pa
     Ok(PageImage { width, height, stride, data, scale: 0.0 })
 }
 
-/// Khoảng 30 chữ cái mỗi bên của từng chỗ khớp.
-fn excerpts(text: &str, query: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let lower = |c: &char| c.to_lowercase().next().unwrap_or(*c);
-    let folded: Vec<char> = chars.iter().map(lower).collect();
-    let needle: Vec<char> = query.chars().map(|c| lower(&c)).collect();
-    if needle.is_empty() {
-        return Vec::new();
+/// Từng ký tự của trang kèm khung của nó (gốc trên-trái). `None` nếu trang không có chữ.
+fn layout(page: &poppler::Page) -> Option<Vec<(char, PdfRect)>> {
+    let text = page.text()?;
+    let mut rects: *mut ffi::PopplerRectangle = std::ptr::null_mut();
+    let mut count: std::ffi::c_uint = 0;
+    // SAFETY: trang còn sống suốt lời gọi. Khi trả về đúng, `rects` trỏ tới `count` khung
+    // do poppler cấp phát; chép xong thì giải phóng đúng một lần bằng `g_free`.
+    let found = unsafe {
+        let ok = ffi::poppler_page_get_text_layout(page.to_glib_none().0, &mut rects, &mut count);
+        if ok == 0 || rects.is_null() {
+            return None;
+        }
+        let found: Vec<PdfRect> = std::slice::from_raw_parts(rects, count as usize)
+            .iter()
+            .map(|r| PdfRect { x: r.x1, y: r.y1, width: r.x2 - r.x1, height: r.y2 - r.y1 })
+            .collect();
+        glib::ffi::g_free(rects.cast());
+        found
+    };
+    Some(text.chars().zip(found).collect())
+}
+
+/// Một khung bao cho mỗi dòng. Ký tự không được chọn mang `None`; '\n' kết thúc dòng.
+fn line_rects(chars: impl Iterator<Item = (char, Option<PdfRect>)>) -> Vec<PdfRect> {
+    let mut lines = Vec::new();
+    let mut line: Option<PdfRect> = None;
+    for (c, rect) in chars {
+        if c == '\n' {
+            lines.extend(line.take());
+            continue;
+        }
+        let Some(rect) = rect.filter(|r| r.width > 0.0 && r.height > 0.0) else { continue };
+        line = Some(line.map_or(rect, |l| bounds(&[l, rect])));
     }
-    folded
-        .windows(needle.len())
-        .enumerate()
-        .filter(|(_, window)| *window == needle)
-        .map(|(at, _)| {
-            let from = at.saturating_sub(30);
-            let to = (at + needle.len() + 30).min(chars.len());
-            chars[from..to].iter().collect::<String>().trim().to_string()
-        })
-        .collect()
+    lines.extend(line);
+    lines
+}
+
+/// Chữ thường, các khoảng trắng liền nhau gộp một; kèm vị trí trong chuỗi gốc.
+fn fold(chars: impl Iterator<Item = char>) -> Vec<(char, usize)> {
+    let mut out: Vec<(char, usize)> = Vec::new();
+    for (i, c) in chars.enumerate() {
+        if c.is_whitespace() {
+            if out.last().is_none_or(|(last, _)| *last != ' ') {
+                out.push((' ', i));
+            }
+        } else {
+            out.push((c.to_lowercase().next().unwrap_or(c), i));
+        }
+    }
+    out
 }
 
 pub fn clamp_page(page: u32, pages: u32) -> u32 {
@@ -559,5 +606,43 @@ mod tests {
         assert!(r.y < 90.0 && r.y + r.height > 86.0 && r.x > 20.0, "{r:?}");
         assert!(open(&p).find(1, "line").is_empty());
         assert!(open(&p).find(0, "  ").is_empty());
+    }
+
+    /// Các dòng sát nhau như sách thật (chữ 12 pt, cách dòng 13 pt), và một câu bị xuống dòng.
+    fn tight_sample() -> (TempDir, PathBuf) {
+        let d = tempdir().unwrap();
+        let path = d.path().join("sát.pdf");
+        let surface = cairo::PdfSurface::new(200.0, 400.0, &path).unwrap();
+        let cx = cairo::Context::new(&surface).unwrap();
+        cx.set_font_size(12.0);
+        let lines = ["the first line yellow", "paper continues here", "one more long line here", "a yellow paper end"];
+        for (i, line) in lines.iter().enumerate() {
+            cx.move_to(20.0, 50.0 + 13.0 * i as f64);
+            cx.show_text(line).unwrap();
+        }
+        cx.show_page().unwrap();
+        drop(cx);
+        surface.finish();
+        (d, path)
+    }
+
+    #[test]
+    fn selection_gives_one_rect_per_line_even_when_lines_touch() {
+        let (_d, p) = tight_sample();
+        let (_, rects) = open(&p).select(0, (0.0, 46.0), (199.0, 120.0)).unwrap();
+        assert_eq!(rects.len(), 4, "{rects:?}");
+        assert!(rects.iter().all(|r| r.height < 20.0 && r.width > 40.0), "{rects:?}");
+    }
+
+    #[test]
+    fn find_matches_across_a_line_break_with_its_own_excerpt() {
+        let (_d, p) = tight_sample();
+        let hits = open(&p).find(0, "Yellow  Paper");
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert_eq!(hits[0].1.len(), 2);
+        assert_eq!(hits[1].1.len(), 1);
+        assert!(hits[0].0.contains("first line yellow paper continues"), "{}", hits[0].0);
+        assert!(hits[1].0.ends_with("a yellow paper end"), "{}", hits[1].0);
+        assert!(hits[1].1[0].y > hits[0].1[1].y);
     }
 }

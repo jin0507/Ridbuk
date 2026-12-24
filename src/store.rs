@@ -1,5 +1,6 @@
 //! Cài đặt và thư viện, lưu dạng JSON.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -92,6 +93,47 @@ pub struct Settings {
     pub saved_themes: Vec<(String, Theme)>,
     /// Kiểu đánh dấu dùng lần trước.
     pub last_mark: Mark,
+}
+
+/// Giữ những ghi chú chưa ghi được xuống đĩa, để thử lại chứ không mất.
+#[derive(Default)]
+pub struct NoteKeeper {
+    unsaved: HashMap<String, Notes>,
+}
+
+impl NoteKeeper {
+    pub fn save(&mut self, store: &Store, id: &str, notes: &Notes) -> io::Result<()> {
+        let result = store.save_notes(id, notes);
+        match &result {
+            Ok(()) => self.unsaved.remove(id),
+            Err(_) => self.unsaved.insert(id.to_string(), notes.clone()),
+        };
+        result
+    }
+
+    /// Bản chưa lưu được (nếu có) mới hơn bản trên đĩa.
+    pub fn load(&self, store: &Store, id: &str) -> Notes {
+        self.unsaved.get(id).cloned().unwrap_or_else(|| store.load_notes(id))
+    }
+
+    /// Ghi lại mọi thứ còn nợ; trả lỗi đầu tiên nếu vẫn chưa được.
+    pub fn retry(&mut self, store: &Store) -> io::Result<()> {
+        let mut first = Ok(());
+        self.unsaved.retain(|id, notes| match store.save_notes(id, notes) {
+            Ok(()) => false,
+            Err(e) => {
+                if first.is_ok() {
+                    first = Err(e);
+                }
+                true
+            }
+        });
+        first
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        !self.unsaved.is_empty()
+    }
 }
 
 pub struct Store {
@@ -443,5 +485,24 @@ mod tests {
             store.save_settings(&settings).unwrap();
             assert_eq!(store.load_settings().last_mark, mark);
         }
+    }
+
+    #[test]
+    fn notes_that_failed_to_save_are_kept_and_retried() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::new(d.path().join("c"), d.path().join("d"));
+        // Chỗ của thư mục ghi chú bị một file chiếm: không ghi được.
+        std::fs::create_dir_all(d.path().join("d")).unwrap();
+        std::fs::write(d.path().join("d/notes"), b"").unwrap();
+        let mut notes = Notes::default();
+        notes.add(crate::notes::Anchor::Epub("c".into()), "giữ lại", Mark::default(), "C", 1);
+        let mut keeper = NoteKeeper::default();
+        assert!(keeper.save(&store, "a", &notes).is_err());
+        assert!(keeper.has_unsaved());
+        assert_eq!(keeper.load(&store, "a"), notes);
+        assert!(keeper.retry(&store).is_err() && keeper.has_unsaved());
+        std::fs::remove_file(d.path().join("d/notes")).unwrap();
+        assert!(keeper.retry(&store).is_ok() && !keeper.has_unsaved());
+        assert_eq!(store.load_notes("a"), notes);
     }
 }

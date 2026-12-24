@@ -49,6 +49,10 @@ impl Library {
         self.books[i].opened_at = now;
         &mut self.books[i]
     }
+    pub fn find(&self, path: &Path) -> Option<&BookEntry> {
+        let path = key(path);
+        self.books.iter().find(|b| b.path == path)
+    }
     pub fn remove(&mut self, path: &Path) {
         let path = key(path);
         self.books.retain(|b| b.path != path);
@@ -187,6 +191,17 @@ mod tests {
         assert_eq!(lib.books.len(), 1);
         lib.remove(&file);
         assert!(lib.books.is_empty());
+    }
+
+    #[test]
+    fn find_uses_the_same_key_as_open_entry() {
+        let d = tempdir().unwrap();
+        let file = d.path().join("a.pdf");
+        fs::write(&file, "x").unwrap();
+        let mut lib = Library::default();
+        assert!(lib.find(&file).is_none());
+        lib.open_entry(&file, 1);
+        assert!(lib.find(&d.path().join(".").join("a.pdf")).is_some());
     }
 
     #[test]

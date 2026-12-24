@@ -1,5 +1,6 @@
 //! Phần chung của các trình đọc.
 
+pub mod pdf;
 pub mod pdf_core;
 
 use std::fs::File;
@@ -7,6 +8,8 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+use crate::theme::Appearance;
 
 /// Vị trí trong sách: CFI/href của EPUB, hoặc số trang PDF tính từ 0.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +67,18 @@ pub enum ReaderEvent {
     },
     PasswordNeeded,
     Failed(OpenError),
+}
+
+/// Một trình đọc: cửa sổ app không cần biết đang đọc EPUB hay PDF.
+pub trait Reader {
+    fn widget(&self) -> gtk4::Widget;
+    fn open(&self, path: &Path, start: Option<Location>, password: Option<&str>);
+    fn connect_event(&self, f: Box<dyn Fn(ReaderEvent)>);
+    fn next(&self);
+    fn prev(&self);
+    fn go_to(&self, to: &Location);
+    fn go_to_fraction(&self, fraction: f64);
+    fn apply(&self, a: &Appearance);
 }
 
 /// Nhận dạng file theo nội dung và chặn sớm những file không mở được.

@@ -33,16 +33,17 @@
 **Produces:**
 
 ```rust
-pub enum Colour { Amber, Green, Blue, Pink }
+pub enum Mark { Highlight(Rgb), Underline, Squiggly, Strikethrough }        // mặc định Highlight vàng #ffff00
 pub struct PdfRect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }  // điểm PDF, gốc trên-trái
 pub enum Anchor { Epub(String), Pdf { page: u32, rects: Vec<PdfRect> } }          // Epub = CFI
 pub struct Highlight { pub id: u64, pub anchor: Anchor, pub text: String,
-    pub note: Option<String>, pub colour: Colour, pub label: String, pub created_at: u64 }
+    pub note: Option<String>, pub mark: Mark, pub label: String, pub created_at: u64 }
 pub struct Notes { pub items: Vec<Highlight> }
 impl Notes {
-    pub fn add(&mut self, anchor: Anchor, text: &str, colour: Colour, label: &str, now: u64) -> u64; // id mới, không trùng
+    pub fn add(&mut self, anchor: Anchor, text: &str, mark: Mark, label: &str, now: u64) -> u64; // id mới, không trùng
     pub fn set_note(&mut self, id: u64, note: &str);      // chuỗi trắng = bỏ ghi chú
-    pub fn set_colour(&mut self, id: u64, colour: Colour);
+    pub fn set_mark(&mut self, id: u64, mark: Mark);
+    pub fn filter(&self, query: &str) -> Vec<&Highlight>;  // đoạn trích hoặc ghi chú, không phân biệt hoa thường
     pub fn remove(&mut self, id: u64);
 }
 pub fn book_id(path: &Path) -> io::Result<String>;        // md5 nội dung, đọc theo khối
@@ -52,7 +53,7 @@ impl Store {
 }
 ```
 
-- [ ] **Step 1:** Test: `ids_are_unique_after_removal`; `blank_note_clears_it`; `same_content_same_id_after_rename`; `different_content_different_id`; `notes_round_trip_with_quotes_and_newlines`; `corrupt_notes_are_kept_as_bak`.
+- [ ] **Step 1:** Test: `ids_are_unique_after_removal`; `blank_note_clears_it`; `same_content_same_id_after_rename`; `different_content_different_id`; `notes_round_trip_with_quotes_and_newlines`; `filter_matches_quote_or_note_ignoring_case` (có chữ Việt: "TRÔI" khớp "trôi"); `corrupt_notes_are_kept_as_bak`.
 - [ ] **Step 2:** `cargo test notes` → FAIL. Cài đặt (dùng lại `load`/`save` của `store.rs`). → PASS.
 - [ ] **Step 3:** Commit `feat: notes model and storage`.
 
@@ -75,14 +76,14 @@ fn clear_selection(&self);
 Tin nhắn: `{"type":"selected","cfi":..,"text":..,"rect":{x,y,width,height}}`, `{"type":"cleared"}`, `{"type":"highlight","id":7,"rect":{..}}`.
 
 - [ ] **Step 1:** Test `parse_message`: `selection_with_cfi_and_rect`, `empty_selection_text_is_ignored`, `highlight_click`. FAIL → cài đặt → PASS.
-- [ ] **Step 2:** `bridge.js`: trong sự kiện `load`, nghe `pointerup`/`selectionchange` của tài liệu chương; CFI = `view.getCFI(index, range)`; tọa độ = rect của range cộng vị trí iframe. Vẽ bằng `view.addAnnotation({value: cfi})` + sự kiện `draw-annotation` (`Overlayer.highlight`, thêm `Overlayer.underline` khi có ghi chú); vẽ lại khi `create-overlay`; `show-annotation` → tin `highlight`. Chỉ gửi vào trang `id`, `cfi`, màu và cờ có ghi chú, không gửi nội dung ghi chú. PDF tạm cài `set_highlights`/`clear_selection` rỗng.
+- [ ] **Step 2:** `bridge.js`: trong sự kiện `load`, nghe `pointerup`/`selectionchange` của tài liệu chương; CFI = `view.getCFI(index, range)`; tọa độ = rect của range cộng vị trí iframe. Vẽ bằng `view.addAnnotation({value: cfi})` + sự kiện `draw-annotation` (hàm `Overlayer.highlight` / `underline` / `squiggly` / `strikethrough` theo `Mark`; ba kiểu gạch dùng màu đỏ); vẽ lại khi `create-overlay`; `show-annotation` → tin `highlight`. Chỉ gửi vào trang `id`, `cfi`, kiểu đánh dấu, không gửi nội dung ghi chú. PDF tạm cài `set_highlights`/`clear_selection` rỗng.
 - [ ] **Step 3:** `cargo test && cargo clippy --all-targets -- -D warnings` sạch. Commit `feat: epub highlights`.
 
 ### Task 3: Menu, ô ghi chú, tab "Ghi chú" (xong đợt EPUB)
 
 **Files:** Create `src/ui/selection.rs`; Modify `src/ui/sidebar.rs`, `src/ui/window.rs`, `src/ui/appearance.rs`
 
-**Produces:** `SelectionMenu` (popover: 4 màu, "Ghi chú", "Sao chép"; với đoạn đã tô có thêm "Xóa"); `note_dialog(parent, initial: &str, on_save: impl Fn(String))`; `Sidebar::set_notes(&[Highlight])`. Thanh bên có ba tab theo thứ tự Mục lục, Ghi chú, Đánh dấu, mỗi tab gồm biểu tượng trên, chữ dưới (`view-list-symbolic`, `document-edit-symbolic`, `user-bookmarks-symbolic`).
+**Produces:** `SelectionMenu` (popover: "Chép", nút bút); `MarkEditor` (popover: danh sách kiểu, xóa, ⋮ "Sao chép đoạn này", ô ghi chú tự lưu); `Sidebar::set_notes(&[Highlight])` (gom theo chương, thẻ có biểu tượng kiểu, đoạn trích, ghi chú, ngày, nút xóa; ô "Lọc ghi chú…"). Thanh bên có ba tab theo thứ tự Mục lục, Ghi chú, Đánh dấu, mỗi tab gồm biểu tượng trên, chữ dưới (`view-list-symbolic`, `document-edit-symbolic`, `user-bookmarks-symbolic`).
 
 - [ ] **Step 1:** Cửa sổ app: tải `Notes` khi mở sách; mọi thay đổi → `save_notes`, `set_highlights`, `set_notes`; lỗi lưu hiện `adw::AlertDialog`. Phím lật trang không giành khi menu đang mở.
 - [ ] **Step 2:** Kiểm tra trên Xvfb với sách mẫu: tô, ghi chú, đổi màu, xóa, nhảy từ tab; mở lại app vẫn còn; đổi cỡ chữ vẫn đúng đoạn; ghi chú chứa `<script>` hiện nguyên văn. `cargo test` PASS. Commit `feat: highlight menu and notes tab`.

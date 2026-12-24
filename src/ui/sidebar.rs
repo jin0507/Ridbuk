@@ -24,6 +24,8 @@ struct NoteList {
     notes: RefCell<Notes>,
     on_go: OnLocation,
     on_delete: OnId,
+    /// Nhảy tới đúng đoạn và bôi nó, không chỉ tới trang.
+    on_show: OnHit,
 }
 
 impl NoteList {
@@ -83,14 +85,11 @@ impl NoteList {
         }
         let open = gtk::Button::builder().child(&content).build();
         open.add_css_class("flat");
-        let (go, target) = (
-            self.on_go.clone(),
-            match &item.anchor {
-                Anchor::Epub(cfi) => Location::Epub(cfi.clone()),
-                Anchor::Pdf { page, .. } => Location::Pdf(*page),
-            },
-        );
-        open.connect_clicked(move |_| go(target.clone()));
+        let (go, show, anchor) = (self.on_go.clone(), self.on_show.clone(), item.anchor.clone());
+        open.connect_clicked(move |_| match &anchor {
+            Anchor::Epub(cfi) => go(Location::Epub(cfi.clone())),
+            Anchor::Pdf { .. } => show(anchor.clone()),
+        });
 
         let date = glib::DateTime::from_unix_local(item.created_at as i64)
             .and_then(|d| d.format("%d/%m/%Y %H:%M"))
@@ -168,6 +167,7 @@ impl Sidebar {
         on_hit: impl Fn(Anchor) + 'static,
     ) -> Sidebar {
         let on_go: OnLocation = Rc::new(on_go);
+        let on_hit: OnHit = Rc::new(on_hit);
         let contents = list("Sách này không có mục lục");
         let bookmarks = list("Chưa đánh dấu trang nào");
 
@@ -182,6 +182,7 @@ impl Sidebar {
             notes: RefCell::default(),
             on_go: on_go.clone(),
             on_delete: Rc::new(on_delete_note),
+            on_show: on_hit.clone(),
         });
         notes.groups.set_margin_start(8);
         notes.groups.set_margin_end(8);
@@ -272,7 +273,7 @@ impl Sidebar {
             search,
             status,
             hits,
-            on_hit: Rc::new(on_hit),
+            on_hit,
             contents,
             bookmarks,
             notes,

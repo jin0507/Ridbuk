@@ -2,6 +2,7 @@
 import './vendor/foliate-js/view.js'
 import { Overlayer } from './vendor/foliate-js/overlayer.js'
 import { findMatches, joinPieces } from './search-text.js'
+import { canTurn, edgeTurn } from './turn.js'
 
 const send = message => webkit.messageHandlers.readbok.postMessage(JSON.stringify(message))
 const fail = error => send({ type: 'error', message: String(error?.message ?? error) })
@@ -140,15 +141,33 @@ const applyOptions = () => {
     view.style.setProperty('--overlayer-highlight-blend-mode', options.dark ? 'normal' : 'multiply')
 }
 
+const turnState = () => {
+    const { renderer, book } = view
+    return {
+        scrolled: options.scrolled,
+        index: renderer.getContents()[0]?.index ?? 0,
+        start: renderer.start,
+        end: renderer.end,
+        viewSize: renderer.viewSize,
+        sections: book.sections,
+    }
+}
+
+// Mọi lần lật đều qua đây: xem turn.js.
+const turn = dir => {
+    if (!view?.renderer || !canTurn(turnState(), dir)) return
+    dir > 0 ? view.next() : view.prev()
+}
+
 // Lăn chuột để lật trang.
 let lastWheel = 0
 const onWheel = event => {
-    // Chế độ cuộn thì để trang tự cuộn.
-    if (options.scrolled) return
+    // Chế độ cuộn thì để trang tự cuộn, chỉ sang phần khác khi đã tới mép.
+    if (options.scrolled && !edgeTurn(turnState(), Math.sign(event.deltaY))) return
     const now = Date.now()
     if (now - lastWheel < 250 || Math.abs(event.deltaY) < 1) return
     lastWheel = now
-    event.deltaY > 0 ? view.next() : view.prev()
+    turn(Math.sign(event.deltaY))
 }
 
 const open = async args => {
@@ -180,6 +199,8 @@ const open = async args => {
     view.addEventListener('create-overlay', () => setTimeout(drawMarks))
     view.addEventListener('show-annotation', ({ detail }) => {
         const mark = marks.get(detail.value)
+        // Thả chuột sau khi bôi đen cũng tính là bấm: lúc đó người đọc đang chọn chữ.
+        if (!detail.range.startContainer.ownerDocument.getSelection().isCollapsed) return
         if (mark) send({ type: 'highlight', id: mark.id, rect: rectOf(detail.range) })
     })
     document.body.append(view)
@@ -213,8 +234,8 @@ const open = async args => {
 
 globalThis.readbok = {
     open: args => { open(args).catch(fail) },
-    next: () => { view?.next() },
-    prev: () => { view?.prev() },
+    next: () => { turn(1) },
+    prev: () => { turn(-1) },
     goTo: target => { view?.goTo(target) },
     goToFraction: fraction => { view?.goToFraction(fraction) },
     setHighlights,

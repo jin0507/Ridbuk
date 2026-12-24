@@ -1,6 +1,6 @@
 //! Bảng nổi khi bôi đen chữ, và bảng sửa một đoạn đã đánh dấu.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::{gdk, glib, pango};
@@ -80,6 +80,8 @@ pub struct MarkUi {
     /// Bảng đang mở, và nó có phải bảng bôi đen không.
     open: RefCell<Option<(gtk::Popover, bool)>>,
     on: OnAction,
+    /// Đang thay bảng này bằng bảng khác: không báo "đã đóng".
+    replacing: Rc<Cell<bool>>,
 }
 
 impl MarkUi {
@@ -88,6 +90,7 @@ impl MarkUi {
             parent: parent.clone().upcast(),
             open: RefCell::default(),
             on: Rc::new(on),
+            replacing: Rc::default(),
         }
     }
 
@@ -111,7 +114,10 @@ impl MarkUi {
     }
 
     fn show(&self, at: ScreenRect, child: &impl IsA<gtk::Widget>, selection: bool) {
+        // Bảng cũ đóng vì có bảng mới, không phải người đọc bỏ chọn chữ.
+        self.replacing.set(true);
         self.close();
+        self.replacing.set(false);
         let popover = gtk::Popover::builder().child(child).build();
         popover.set_parent(&self.parent);
         popover.set_pointing_to(Some(&gdk::Rectangle::new(
@@ -120,9 +126,11 @@ impl MarkUi {
             at.width.max(1),
             at.height.max(1),
         )));
-        let on = self.on.clone();
+        let (on, replacing) = (self.on.clone(), self.replacing.clone());
         popover.connect_closed(move |popover| {
-            on(MarkAction::Closed);
+            if !replacing.get() {
+                on(MarkAction::Closed);
+            }
             let popover = popover.clone();
             glib::idle_add_local_once(move || popover.unparent());
         });
@@ -263,5 +271,7 @@ impl MarkUi {
         area.add_css_class("card");
         body.append(&area);
         self.show(at, &body, false);
+        // Gõ được ghi chú ngay sau khi bấm bút.
+        note.grab_focus();
     }
 }

@@ -82,7 +82,7 @@ Tin nhắn: `{"type":"selected","cfi":..,"text":..,"rect":{x,y,width,height}}`, 
 
 **Files:** Create `src/ui/selection.rs`; Modify `src/ui/sidebar.rs`, `src/ui/window.rs`, `src/ui/appearance.rs`
 
-**Produces:** `SelectionMenu` (popover: 4 màu, "Ghi chú", "Sao chép"; với đoạn đã tô có thêm "Xóa"); `note_dialog(parent, initial: &str, on_save: impl Fn(String))`; `Sidebar::set_notes(&[Highlight])`.
+**Produces:** `SelectionMenu` (popover: 4 màu, "Ghi chú", "Sao chép"; với đoạn đã tô có thêm "Xóa"); `note_dialog(parent, initial: &str, on_save: impl Fn(String))`; `Sidebar::set_notes(&[Highlight])`. Thanh bên có ba tab theo thứ tự Mục lục, Ghi chú, Đánh dấu, mỗi tab gồm biểu tượng trên, chữ dưới (`view-list-symbolic`, `document-edit-symbolic`, `user-bookmarks-symbolic`).
 
 - [ ] **Step 1:** Cửa sổ app: tải `Notes` khi mở sách; mọi thay đổi → `save_notes`, `set_highlights`, `set_notes`; lỗi lưu hiện `adw::AlertDialog`. Phím lật trang không giành khi menu đang mở.
 - [ ] **Step 2:** Kiểm tra trên Xvfb với sách mẫu: tô, ghi chú, đổi màu, xóa, nhảy từ tab; mở lại app vẫn còn; đổi cỡ chữ vẫn đúng đoạn; ghi chú chứa `<script>` hiện nguyên văn. `cargo test` PASS. Commit `feat: highlight menu and notes tab`.

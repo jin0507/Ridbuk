@@ -11,6 +11,7 @@ Ngày: 2026-12-24. Bổ sung cho [thiết kế bản đầu](2026-12-24-readbok-
 - Bôi đen chữ thì hiện menu nhỏ: chọn màu tô, thêm ghi chú, sao chép.
 - Bấm vào đoạn đã tô để sửa ghi chú hoặc xóa.
 - Thanh bên có tab "Ghi chú", bấm một mục thì nhảy đến đoạn đó.
+- Ba tab như Foliate, theo thứ tự Mục lục, Ghi chú, Đánh dấu, mỗi tab có biểu tượng kèm chữ.
 - Ghi chú lưu trong dữ liệu của app, không sửa file sách.
 - Làm cả EPUB và PDF, EPUB trước.
 
@@ -24,7 +25,8 @@ Ngày: 2026-12-24. Bổ sung cho [thiết kế bản đầu](2026-12-24-readbok-
 
 Thanh bên, tab "Ghi chú"
 ┌──────────────────────────────┐
-│ Mục lục  Đánh dấu  Ghi chú   │
+│  ☰         ✎        🔖       │
+│ Mục lục  Ghi chú  Đánh dấu   │
 │ ▌"trôi đi thật chậm"         │
 │   Ý này hay, đọc lại.        │
 │   Chương 1              🗑   │

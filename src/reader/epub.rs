@@ -137,10 +137,16 @@ impl EpubReader {
         let messages = webkit6::UserContentManager::new();
         messages.register_script_message_handler(SCHEME, None);
 
+        // CSP không chặn được `preconnect`: trỏ mọi kết nối mạng vào một proxy chết.
+        let network = webkit6::NetworkSession::new_ephemeral();
+        network.set_proxy_settings(
+            webkit6::NetworkProxyMode::Custom,
+            Some(&webkit6::NetworkProxySettings::new(Some("http://127.0.0.1:9"), &[])),
+        );
         let view = webkit6::WebView::builder()
             .web_context(&context)
             // Phiên tạm: không lưu cookie hay dữ liệu web nào xuống đĩa.
-            .network_session(&webkit6::NetworkSession::new_ephemeral())
+            .network_session(&network)
             .user_content_manager(&messages)
             .hexpand(true)
             .vexpand(true)
@@ -311,6 +317,21 @@ mod tests {
     fn junk_is_ignored() {
         for junk in ["", "{}", "[1]", r#"{"type":"boot"}"#, r#"{"type":"relocate"}"#] {
             assert_eq!(parse_message(junk), None, "{junk}");
+        }
+    }
+
+    #[test]
+    fn the_book_file_can_never_be_loaded_as_page_code() {
+        let page = ASSETS.get_file("reader/index.html").unwrap().contents_utf8().unwrap();
+        let csp = page.split("content=\"default-src").nth(1).unwrap().split('"').next().unwrap();
+        for directive in csp.split(';').map(str::trim) {
+            if ["script-src", "style-src", "img-src", "font-src"].iter().any(|d| directive.starts_with(d)) {
+                // Chỉ file của app (dưới reader/), không bao giờ là readbok://app/book.
+                assert!(
+                    directive.split(' ').skip(1).all(|s| !s.starts_with("readbok") || s == "readbok://app/reader/"),
+                    "{directive}"
+                );
+            }
         }
     }
 }

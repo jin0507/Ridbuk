@@ -78,7 +78,13 @@ const open = async args => {
         toc: toc(view.book.toc),
     })
     applyOptions()
-    await view.init({ lastLocation: args.lastLocation, showTextStart: true })
+    // Sách bị thay bằng bản ngắn hơn: vị trí cũ không còn thì mở từ đầu, không để trang trắng.
+    let lastLocation = args.lastLocation
+    if (lastLocation) {
+        const resolved = view.resolveNavigation(lastLocation)
+        if (!view.book.sections[resolved?.index]) lastLocation = null
+    }
+    await view.init({ lastLocation, showTextStart: true })
 }
 
 globalThis.readbok = {

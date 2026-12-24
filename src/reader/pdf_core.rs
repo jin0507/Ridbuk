@@ -189,6 +189,45 @@ impl PdfDoc {
     }
 }
 
+impl PdfDoc {
+    pub fn render_or_placeholder(
+        &self,
+        page: u32,
+        view_w: i32,
+        view_h: i32,
+        zoom: PdfZoom,
+        recolor: Option<&Palette>,
+    ) -> Result<PageImage, OpenError> {
+        self.render(page, view_w, view_h, zoom, recolor)
+            .or_else(|_| placeholder(view_w, view_h, recolor))
+    }
+}
+
+/// Trang thay thế cho một trang hỏng, để người đọc vẫn lật qua được.
+fn placeholder(view_w: i32, view_h: i32, recolor: Option<&Palette>) -> Result<PageImage, OpenError> {
+    let damaged = |e: &dyn std::fmt::Display| OpenError::Damaged(e.to_string());
+    let side = |v: i32| v.clamp(1, MAX_SIDE as i32);
+    let (width, height) = (side(view_w), side(view_h));
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)
+        .map_err(|e| damaged(&e))?;
+    {
+        let cx = cairo::Context::new(&surface).map_err(|e| damaged(&e))?;
+        cx.set_source_rgb(1.0, 1.0, 1.0);
+        cx.paint().map_err(|e| damaged(&e))?;
+        cx.set_source_rgb(0.1, 0.1, 0.1);
+        cx.set_font_size(f64::from(width) / 28.0);
+        cx.move_to(f64::from(width) * 0.1, f64::from(height) * 0.4);
+        cx.show_text("Không dựng được trang này.").map_err(|e| damaged(&e))?;
+    }
+    surface.flush();
+    let stride = surface.stride();
+    let mut data = surface.data().map_err(|e| damaged(&e))?.to_vec();
+    if let Some(palette) = recolor {
+        recolor_argb32(&mut data, palette);
+    }
+    Ok(PageImage { width, height, stride, data })
+}
+
 pub fn clamp_page(page: u32, pages: u32) -> u32 {
     page.min(pages.saturating_sub(1))
 }
@@ -315,5 +354,30 @@ mod tests {
         assert!(matches!(PdfDoc::open(&p, None), Err(PdfError::Open(OpenError::Damaged(_)))));
         let missing = PdfDoc::open(&d.path().join("no.pdf"), None);
         assert!(matches!(missing, Err(PdfError::Open(OpenError::NotFound))));
+    }
+
+    /// PDF 2 trang mà trang thứ hai trỏ tới một đối tượng không tồn tại.
+    fn broken_second_page() -> (TempDir, PathBuf) {
+        let d = tempdir().unwrap();
+        let path = d.path().join("hỏng.pdf");
+        std::fs::write(
+            &path,
+            "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+             2 0 obj<</Type/Pages/Count 2/Kids[3 0 R 9 0 R]>>endobj\n\
+             3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 400]>>endobj\n\
+             trailer<</Root 1 0 R>>\n%%EOF\n",
+        )
+        .unwrap();
+        (d, path)
+    }
+
+    #[test]
+    fn a_broken_page_becomes_a_placeholder() {
+        let (_d, p) = broken_second_page();
+        let doc = open(&p);
+        assert!(doc.render(1, 100, 200, PdfZoom::FitPage, None).is_err());
+        let image = doc.render_or_placeholder(1, 100, 200, PdfZoom::FitPage, None).unwrap();
+        assert!(image.width > 0 && image.height > 0);
+        assert_eq!(image.data.len(), (image.stride * image.height) as usize);
     }
 }

@@ -3,9 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use gtk4::gdk_pixbuf::PixbufLoader;
+use gtk4::gdk_pixbuf::prelude::*;
 use md5::{Digest, Md5};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::reader::Location;
 use crate::theme::{Appearance, Theme};
@@ -19,6 +22,7 @@ pub struct Bookmark {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BookEntry {
+    #[serde(with = "stored_path")]
     pub path: PathBuf,
     pub title: String,
     pub author: Option<String>,
@@ -97,9 +101,18 @@ impl Store {
         Store { config_dir, data_dir }
     }
     pub fn load_settings(&self) -> Settings {
-        let mut s: Settings = load(&self.config_dir.join("settings.json"));
-        s.appearance = s.appearance.clamped();
-        s
+        // Đọc từng trường một, để một giá trị sai không kéo theo mất theme đã lưu.
+        let raw: Value = load(&self.config_dir.join("settings.json"));
+        let saved_themes = raw["saved_themes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|pair| Some((pair.get(0)?.as_str()?.to_string(), lenient(pair.get(1)?))))
+            .collect();
+        Settings {
+            appearance: lenient::<Appearance>(&raw["appearance"]).clamped(),
+            saved_themes,
+        }
     }
     pub fn save_settings(&self, s: &Settings) -> io::Result<()> {
         save(&self.config_dir.join("settings.json"), s)
@@ -116,7 +129,8 @@ impl Store {
     pub fn save_cover(&self, book: &Path, png: &[u8]) -> io::Result<String> {
         let hash = Md5::digest(book.as_os_str().as_encoded_bytes());
         let name: String = hash.iter().map(|b| format!("{b:02x}")).collect::<String>() + ".png";
-        write_atomic(&self.data_dir.join("covers").join(&name), png)?;
+        let small = shrink(png);
+        write_atomic(&self.data_dir.join("covers").join(&name), small.as_deref().unwrap_or(png))?;
         Ok(name)
     }
 }
@@ -126,15 +140,102 @@ fn key(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// File thiếu thì dùng mặc định; file hỏng được đổi tên thành `.bak` để không mất.
+/// File thiếu thì dùng mặc định. File hỏng hoặc không đọc được thì đổi tên thành
+/// `.bak`, để lần lưu sau không ghi đè mất nó.
 fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(bytes) = fs::read(path) else {
-        return T::default();
+    let parsed = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return T::default(),
+        Err(_) => None,
     };
-    serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-        let _ = fs::rename(path, path.with_extension("json.bak"));
+    parsed.unwrap_or_else(|| {
+        // Không đè lên bản sao lưu cũ.
+        let free = (0..1000)
+            .map(|i| match i {
+                0 => path.with_extension("json.bak"),
+                _ => path.with_extension(format!("json.bak{i}")),
+            })
+            .find(|p| !p.exists());
+        if let Some(backup) = free {
+            let _ = fs::rename(path, backup);
+        }
         T::default()
     })
+}
+
+/// Đọc `T` từ JSON, giữ mọi trường hợp lệ và để mặc định cho trường sai.
+fn lenient<T: Serialize + DeserializeOwned + Default>(value: &Value) -> T {
+    fn merge(good: &mut Value, at: &str, value: &Value, valid: &dyn Fn(&Value) -> bool) {
+        let Some(fields) = value.as_object() else { return };
+        for (key, field) in fields {
+            let pointer = format!("{at}/{key}");
+            let Some(old) = good.pointer(&pointer).cloned() else { continue };
+            if old.is_object() && field.is_object() {
+                merge(good, &pointer, field, valid);
+                continue;
+            }
+            if let Some(slot) = good.pointer_mut(&pointer) {
+                *slot = field.clone();
+            }
+            if !valid(good)
+                && let Some(slot) = good.pointer_mut(&pointer)
+            {
+                *slot = old;
+            }
+        }
+    }
+    let mut good = serde_json::to_value(T::default()).unwrap_or_default();
+    merge(&mut good, "", value, &|v| T::deserialize(v).is_ok());
+    T::deserialize(&good).unwrap_or_default()
+}
+
+/// Đường dẫn là chuỗi khi là UTF-8, ngược lại là mảng byte (tên file mã cũ).
+mod stored_path {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Path, PathBuf};
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Text(String),
+        Bytes(Vec<u8>),
+    }
+
+    pub fn serialize<S: Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
+        match path.to_str() {
+            Some(text) => Stored::Text(text.to_string()),
+            None => Stored::Bytes(path.as_os_str().as_bytes().to_vec()),
+        }
+        .serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+        Ok(match Stored::deserialize(d)? {
+            Stored::Text(text) => text.into(),
+            Stored::Bytes(bytes) => OsString::from_vec(bytes).into(),
+        })
+    }
+}
+
+/// Thu bìa về tối đa 300×400 để thư viện mở nhanh và nhẹ. `None` nếu không giải mã được.
+fn shrink(image: &[u8]) -> Option<Vec<u8>> {
+    let loader = PixbufLoader::new();
+    loader.connect_size_prepared(|loader, width, height| {
+        let scale = (300.0 / f64::from(width)).min(400.0 / f64::from(height));
+        if scale < 1.0 {
+            let side = |v: i32| ((f64::from(v) * scale).round() as i32).max(1);
+            loader.set_size(side(width), side(height));
+        }
+    });
+    let written = loader.write(image);
+    // Phải đóng loader kể cả khi ghi lỗi.
+    let closed = loader.close();
+    written.ok()?;
+    closed.ok()?;
+    loader.pixbuf()?.save_to_bufferv("png", &[]).ok()
 }
 
 fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
@@ -248,5 +349,75 @@ mod tests {
         let name = s.save_cover(Path::new("/a/b.epub"), b"png").unwrap();
         assert!(name.ends_with(".png"));
         assert_eq!(fs::read(d.path().join("data/covers").join(name)).unwrap(), b"png");
+    }
+
+    #[test]
+    fn non_utf8_path_does_not_block_saving() {
+        use std::os::unix::ffi::OsStrExt;
+        let (_d, s) = store();
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/khong/co/s\xe1ch.pdf"));
+        let mut lib = Library::default();
+        lib.open_entry(odd, 1);
+        lib.open_entry(Path::new("/khong/co/b.pdf"), 2);
+        s.save_library(&lib).unwrap();
+        assert_eq!(s.load_library(), lib);
+    }
+
+    #[test]
+    fn a_bad_setting_only_resets_itself() {
+        let (d, s) = store();
+        fs::create_dir_all(d.path().join("config")).unwrap();
+        fs::write(
+            d.path().join("config/settings.json"),
+            r##"{"appearance":{"columns":300,"font_size":-5,"margin":20,
+                 "theme":{"custom_bg":"red","warmth":0.2}},
+                 "saved_themes":[["tốt",{"warmth":0.1}],["hỏng",{"warmth":"x","preset":5}],7]}"##,
+        )
+        .unwrap();
+        let set = s.load_settings();
+        assert_eq!((set.appearance.columns, set.appearance.font_size, set.appearance.margin), (2, 18, 20));
+        assert_eq!((set.appearance.theme.custom_bg, set.appearance.theme.warmth), (None, 0.2));
+        assert_eq!(set.saved_themes[0].0, "tốt");
+        assert_eq!(set.saved_themes[0].1.warmth, 0.1);
+        assert!(set.saved_themes.iter().all(|(n, _)| n != "7"));
+    }
+
+    #[test]
+    fn unreadable_library_is_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, s) = store();
+        let file = d.path().join("data/library.json");
+        fs::create_dir_all(d.path().join("data")).unwrap();
+        fs::write(&file, "quý giá").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(s.load_library(), Library::default());
+        s.save_library(&Library::default()).unwrap();
+        let kept = d.path().join("data/library.json.bak");
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read_to_string(kept).unwrap(), "quý giá");
+    }
+
+    #[test]
+    fn a_second_corruption_keeps_the_first_backup() {
+        let (d, s) = store();
+        fs::create_dir_all(d.path().join("data")).unwrap();
+        for text in ["{một", "{hai"] {
+            fs::write(d.path().join("data/library.json"), text).unwrap();
+            s.load_library();
+        }
+        assert_eq!(fs::read_to_string(d.path().join("data/library.json.bak")).unwrap(), "{một");
+        assert_eq!(fs::read_to_string(d.path().join("data/library.json.bak1")).unwrap(), "{hai");
+    }
+
+    #[test]
+    fn large_covers_are_shrunk() {
+        let (d, s) = store();
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1600, 2560).unwrap();
+        let mut png = Vec::new();
+        surface.write_to_png(&mut png).unwrap();
+        let name = s.save_cover(Path::new("/a/big.epub"), &png).unwrap();
+        let mut saved = fs::File::open(d.path().join("data/covers").join(name)).unwrap();
+        let image = cairo::ImageSurface::create_from_png(&mut saved).unwrap();
+        assert_eq!((image.width(), image.height()), (250, 400));
     }
 }

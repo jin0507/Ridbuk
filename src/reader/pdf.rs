@@ -94,7 +94,7 @@ fn worker(
                     continue;
                 }
                 let Some(doc) = &doc else { continue };
-                let result = doc.render(
+                let result = doc.render_or_placeholder(
                     page,
                     view.width * view.scale,
                     view.height * view.scale,

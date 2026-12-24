@@ -1,0 +1,298 @@
+//! Màu giấy, kiểu chữ và đổi màu trang. Không phụ thuộc giao diện.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl Serialize for Rgb {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for Rgb {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Rgb::parse(&s).ok_or_else(|| serde::de::Error::custom("màu phải có dạng #rrggbb"))
+    }
+}
+
+impl Rgb {
+    pub fn hex(&self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+    pub fn parse(s: &str) -> Option<Rgb> {
+        let h = s.strip_prefix('#')?;
+        if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let c = |i| u8::from_str_radix(&h[i..i + 2], 16).ok();
+        Some(Rgb(c(0)?, c(2)?, c(4)?))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Preset {
+    White,
+    #[default]
+    Yellow,
+    Sepia,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Theme {
+    pub preset: Preset,
+    pub warmth: f64,
+    pub brightness: f64,
+    pub custom_bg: Option<Rgb>,
+    pub custom_fg: Option<Rgb>,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Theme::from_preset(Preset::Yellow)
+    }
+}
+
+impl Theme {
+    pub fn from_preset(p: Preset) -> Theme {
+        let (warmth, brightness) = match p {
+            Preset::White => (0.0, 1.0),
+            Preset::Yellow => (0.45, 0.97),
+            Preset::Sepia => (0.35, 0.95),
+            Preset::Dark => (0.3, 1.0),
+        };
+        Theme { preset: p, warmth, brightness, custom_bg: None, custom_fg: None }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    pub bg: Rgb,
+    pub fg: Rgb,
+    pub dark: bool,
+}
+
+pub fn palette(t: &Theme) -> Palette {
+    let (bg, fg) = if t.preset == Preset::Dark {
+        let fg = mix(Rgb(208, 208, 208), Rgb(216, 192, 140), t.warmth);
+        (Rgb(30, 30, 30), scale(fg, t.brightness))
+    } else {
+        let paper = mix(Rgb(255, 255, 255), Rgb(255, 219, 139), t.warmth);
+        let fg = if t.preset == Preset::Sepia { Rgb(91, 70, 54) } else { Rgb(26, 26, 26) };
+        (scale(paper, t.brightness), fg)
+    };
+    let bg = t.custom_bg.unwrap_or(bg);
+    let fg = t.custom_fg.unwrap_or(fg);
+    Palette { bg, fg, dark: luminance(bg.0, bg.1, bg.2) < 0.5 }
+}
+
+fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    let c = |x: u8, y: u8| (f64::from(x) + (f64::from(y) - f64::from(x)) * t).round() as u8;
+    Rgb(c(a.0, b.0), c(a.1, b.1), c(a.2, b.2))
+}
+
+fn scale(c: Rgb, k: f64) -> Rgb {
+    mix(Rgb(0, 0, 0), c, k)
+}
+
+/// Độ chói 0..=1.
+fn luminance(r: u8, g: u8, b: u8) -> f64 {
+    (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PdfZoom {
+    #[default]
+    FitWidth,
+    FitPage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub theme: Theme,
+    pub font_family: Option<String>,
+    pub font_size: u32,
+    pub line_height: f64,
+    pub margin: u32,
+    pub justify: bool,
+    pub columns: u8,
+    pub pdf_zoom: PdfZoom,
+    pub pdf_keep_colors: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Appearance {
+            theme: Theme::default(),
+            font_family: None,
+            font_size: 18,
+            line_height: 1.5,
+            margin: 48,
+            justify: true,
+            columns: 2,
+            pdf_zoom: PdfZoom::FitWidth,
+            pdf_keep_colors: false,
+        }
+    }
+}
+
+impl Appearance {
+    pub fn clamped(self) -> Appearance {
+        let d = Appearance::default();
+        let preset = Theme::from_preset(self.theme.preset);
+        let fix = |v: f64, lo: f64, hi: f64, or: f64| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        Appearance {
+            theme: Theme {
+                warmth: fix(self.theme.warmth, 0.0, 1.0, preset.warmth),
+                brightness: fix(self.theme.brightness, 0.5, 1.0, preset.brightness),
+                ..self.theme
+            },
+            font_size: self.font_size.clamp(10, 40),
+            line_height: fix(self.line_height, 1.0, 2.4, d.line_height),
+            margin: self.margin.min(120),
+            columns: self.columns.clamp(1, 2),
+            ..self
+        }
+    }
+}
+
+pub fn epub_css(a: &Appearance) -> String {
+    let p = palette(&a.theme);
+    let (bg, fg) = (p.bg.hex(), p.fg.hex());
+    let family = a.font_family.as_deref().map(|f| {
+        let safe: String = f.chars().filter(|c| !matches!(c, '"' | '\\' | '<' | '>') && !c.is_control()).collect();
+        format!("body, p, li, blockquote, dd, div, span {{ font-family: \"{safe}\" !important; }}\n")
+    });
+    let align = if a.justify { "p, li, blockquote, dd { text-align: justify; }\n" } else { "" };
+    format!(
+        "html, body {{ background: {bg} !important; color: {fg} !important; }}\n\
+         body * {{ background-color: transparent !important; color: {fg} !important; }}\n\
+         html {{ font-size: {size}px; }}\n\
+         p, li, blockquote, dd {{ line-height: {lh} !important; }}\n\
+         {align}{family}",
+        size = a.font_size,
+        lh = a.line_height,
+        family = family.unwrap_or_default(),
+    )
+}
+
+/// Đổi màu bộ đệm cairo ARGB32 (byte theo thứ tự B, G, R, A).
+pub fn recolor_argb32(data: &mut [u8], p: &Palette) {
+    for px in data.chunks_exact_mut(4) {
+        if p.dark {
+            let l = luminance(px[2], px[1], px[0]);
+            let c = mix(p.fg, p.bg, l);
+            px[..3].copy_from_slice(&[c.2, c.1, c.0]);
+        } else {
+            for (v, paper) in px[..3].iter_mut().zip([p.bg.2, p.bg.1, p.bg.0]) {
+                *v = ((u16::from(*v) * u16::from(paper) + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(w: f64, b: f64) -> Theme {
+        Theme {
+            warmth: w,
+            brightness: b,
+            ..Theme::from_preset(Preset::White)
+        }
+    }
+
+    #[test]
+    fn paper_colour_follows_sliders() {
+        assert_eq!(palette(&t(0.0, 1.0)).bg, Rgb(255, 255, 255));
+        assert_eq!(palette(&t(1.0, 1.0)).bg, Rgb(255, 219, 139));
+        assert_eq!(palette(&t(0.5, 1.0)).bg, Rgb(255, 237, 197));
+        assert_eq!(palette(&t(0.0, 0.5)).bg, Rgb(128, 128, 128));
+    }
+
+    #[test]
+    fn custom_colours_win_over_sliders() {
+        let theme = Theme {
+            custom_bg: Some(Rgb(1, 2, 3)),
+            custom_fg: Some(Rgb(4, 5, 6)),
+            ..t(1.0, 1.0)
+        };
+        let p = palette(&theme);
+        assert_eq!((p.bg, p.fg, p.dark), (Rgb(1, 2, 3), Rgb(4, 5, 6), true));
+    }
+
+    #[test]
+    fn sepia_and_dark_have_their_own_text_colour() {
+        assert_eq!(palette(&Theme::from_preset(Preset::Sepia)).fg, Rgb(91, 70, 54));
+        let dark = palette(&Theme::from_preset(Preset::Dark));
+        assert_eq!((dark.bg, dark.dark), (Rgb(30, 30, 30), true));
+        assert_eq!(dark.fg, Rgb(210, 203, 188));
+    }
+
+    #[test]
+    fn light_recolor_multiplies_and_keeps_black() {
+        let p = Palette { bg: Rgb(255, 237, 197), fg: Rgb(26, 26, 26), dark: false };
+        let mut px = [255, 255, 255, 255, 0, 0, 0, 255];
+        recolor_argb32(&mut px, &p);
+        assert_eq!(px, [197, 237, 255, 255, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn dark_recolor_maps_white_to_bg_and_black_to_fg() {
+        let p = Palette { bg: Rgb(30, 31, 32), fg: Rgb(200, 190, 180), dark: true };
+        let mut px = [255, 255, 255, 255, 0, 0, 0, 255];
+        recolor_argb32(&mut px, &p);
+        assert_eq!(px, [32, 31, 30, 255, 180, 190, 200, 255]);
+    }
+
+    #[test]
+    fn css_carries_colours_and_typography() {
+        let mut a = Appearance::default();
+        let p = palette(&a.theme);
+        let css = epub_css(&a);
+        for needle in [&p.bg.hex(), &p.fg.hex(), "font-size: 18px", "line-height: 1.5", "text-align: justify"] {
+            assert!(css.contains(needle), "thiếu {needle}");
+        }
+        a.justify = false;
+        assert!(!epub_css(&a).contains("text-align: justify"));
+    }
+
+    #[test]
+    fn font_family_cannot_break_out_of_the_css_string() {
+        let a = Appearance {
+            font_family: Some("x\"; } body { display:none".into()),
+            ..Appearance::default()
+        };
+        assert!(epub_css(&a).contains("font-family: \"x; } body { display:none\""));
+    }
+
+    #[test]
+    fn clamped_limits_values() {
+        let c = Appearance {
+            font_size: 500,
+            columns: 7,
+            margin: 999,
+            line_height: f64::NAN,
+            theme: Theme { warmth: -1.0, brightness: 0.1, ..Theme::default() },
+            ..Appearance::default()
+        }
+        .clamped();
+        assert_eq!((c.font_size, c.columns, c.margin, c.line_height), (40, 2, 120, 1.5));
+        assert_eq!((c.theme.warmth, c.theme.brightness), (0.0, 0.5));
+    }
+
+    #[test]
+    fn colours_round_trip_as_hex() {
+        assert_eq!(Rgb(255, 219, 139).hex(), "#ffdb8b");
+        assert_eq!(Rgb::parse("#ffdb8b"), Some(Rgb(255, 219, 139)));
+        assert_eq!(Rgb::parse("#ffdb8"), None);
+        assert_eq!(Rgb::parse("#gggggg"), None);
+        assert_eq!(Rgb::parse("#ééé"), None);
+    }
+}

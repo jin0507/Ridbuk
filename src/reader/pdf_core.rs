@@ -19,6 +19,8 @@ pub struct PageImage {
     pub height: i32,
     pub stride: i32,
     pub data: Vec<u8>,
+    /// Số pixel của ảnh trên một điểm PDF.
+    pub scale: f64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -186,7 +188,7 @@ impl PdfDoc {
         if let Some(palette) = recolor {
             recolor_argb32(&mut data, palette);
         }
-        Ok(PageImage { width, height, stride, data })
+        Ok(PageImage { width, height, stride, data, scale })
     }
 }
 
@@ -208,7 +210,7 @@ impl PdfDoc {
         area.set_x2(to.0.clamp(0.0, width));
         area.set_y2(to.1.clamp(0.0, height));
         let text = page.selected_text(poppler::SelectionStyle::Glyph, &mut area)?;
-        let text = text.trim();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if text.is_empty() {
             return None;
         }
@@ -223,7 +225,7 @@ impl PdfDoc {
                 height: f64::from(r.height()) / PRECISION,
             })
             .collect();
-        (!rects.is_empty()).then(|| (text.to_string(), rects))
+        (!rects.is_empty()).then_some((text, rects))
     }
 
     pub fn render_or_placeholder(
@@ -261,7 +263,8 @@ fn placeholder(view_w: i32, view_h: i32, recolor: Option<&Palette>) -> Result<Pa
     if let Some(palette) = recolor {
         recolor_argb32(&mut data, palette);
     }
-    Ok(PageImage { width, height, stride, data })
+    // Trang thay thế không có chữ để chọn hay vẽ đè.
+    Ok(PageImage { width, height, stride, data, scale: 0.0 })
 }
 
 pub fn clamp_page(page: u32, pages: u32) -> u32 {
@@ -456,7 +459,8 @@ mod tests {
     fn two_lines_give_two_rects() {
         let (_d, p) = text_sample();
         let (text, rects) = open(&p).select(0, (0.0, 46.0), (199.0, 86.0)).unwrap();
-        assert!(text.contains("hello") && text.contains("second"), "{text}");
+        // Ngắt dòng trên trang không phải ngắt đoạn: đoạn trích nối liền bằng dấu cách.
+        assert_eq!(text, "hello world second line");
         assert_eq!(rects.len(), 2);
     }
 

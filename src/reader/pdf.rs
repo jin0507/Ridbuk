@@ -13,8 +13,10 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::reader::pdf_core::{PageImage, PdfDoc, PdfError, clamp_page, page_fraction};
-use crate::notes::Highlight;
-use crate::reader::{Location, OpenError, Reader, ReaderEvent, TocEntry};
+use crate::notes::{Anchor, Highlight, Mark, PdfRect};
+use crate::reader::pdf_marks::{bounds, draw, hit_test};
+use crate::reader::{Location, OpenError, Reader, ReaderEvent, ScreenRect, TocEntry};
+use crate::theme::Rgb;
 use crate::theme::{Appearance, Palette, PdfZoom, palette};
 
 /// Khung nhìn tính bằng pixel logic, và hệ số HiDPI.
@@ -43,6 +45,14 @@ enum Request {
         view: View,
         look: Look,
     },
+    Select {
+        drag: u64,
+        page: u32,
+        from: (f64, f64),
+        to: (f64, f64),
+        /// Đã thả chuột.
+        done: bool,
+    },
 }
 
 struct Opened {
@@ -63,6 +73,12 @@ enum Response {
         page: u32,
         result: Result<PageImage, OpenError>,
     },
+    Selection {
+        drag: u64,
+        page: u32,
+        found: Option<(String, Vec<PdfRect>)>,
+        done: bool,
+    },
 }
 
 /// Vòng lặp của luồng dựng trang. Luồng này sở hữu `PdfDoc` và tự kết thúc
@@ -71,6 +87,7 @@ fn worker(
     requests: mpsc::Receiver<Request>,
     responses: async_channel::Sender<Response>,
     generation_now: Arc<AtomicU64>,
+    drag_now: Arc<AtomicU64>,
 ) {
     let mut doc: Option<PdfDoc> = None;
     for request in requests {
@@ -104,6 +121,14 @@ fn worker(
                 );
                 Response::Page { generation, page, result }
             }
+            Request::Select { drag, page, from, to, done } => {
+                // Đang kéo thì chỉ vị trí mới nhất có ý nghĩa.
+                if !done && drag != drag_now.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let Some(doc) = &doc else { continue };
+                Response::Selection { drag, page, found: doc.select(page, from, to), done }
+            }
         };
         if responses.send_blocking(response).is_err() {
             break;
@@ -132,6 +157,9 @@ fn surface(image: PageImage) -> Option<cairo::ImageSurface> {
 
 type Handler = Rc<dyn Fn(ReaderEvent)>;
 
+/// Kéo ít hơn chừng này pixel thì coi là bấm.
+const CLICK_SLOP: f64 = 4.0;
+
 struct Inner {
     root: gtk::Overlay,
     scrolled: gtk::ScrolledWindow,
@@ -145,8 +173,16 @@ struct Inner {
     pages: Cell<u32>,
     page: Cell<u32>,
     start: Cell<u32>,
-    cache: RefCell<HashMap<u32, cairo::ImageSurface>>,
+    /// Ảnh trang và số pixel trên một điểm PDF.
+    cache: RefCell<HashMap<u32, (cairo::ImageSurface, f64)>>,
     shown: RefCell<Option<cairo::ImageSurface>>,
+    /// Số pixel logic của khung vẽ trên một điểm PDF.
+    zoom: Cell<f64>,
+    marks: RefCell<Vec<Highlight>>,
+    /// Vùng đang bôi đen.
+    selection: RefCell<Vec<PdfRect>>,
+    /// Đánh số các lần kéo chuột, để bỏ kết quả cũ.
+    drag: Arc<AtomicU64>,
 }
 
 pub struct PdfReader {
@@ -175,7 +211,9 @@ impl PdfReader {
         let (worker_responses, responses) = async_channel::unbounded();
         let generation = Arc::new(AtomicU64::new(0));
         let shared = generation.clone();
-        std::thread::spawn(move || worker(worker_requests, worker_responses, shared));
+        let drag = Arc::new(AtomicU64::new(0));
+        let shared_drag = drag.clone();
+        std::thread::spawn(move || worker(worker_requests, worker_responses, shared, shared_drag));
 
         let appearance = Appearance::default();
         let inner = Rc::new(Inner {
@@ -193,17 +231,18 @@ impl PdfReader {
             start: Cell::new(0),
             cache: RefCell::default(),
             shown: RefCell::new(None),
+            zoom: Cell::new(0.0),
+            marks: RefCell::default(),
+            selection: RefCell::default(),
+            drag,
         });
 
         let weak = Rc::downgrade(&inner);
         inner.canvas.set_draw_func(move |_, cx, _, _| {
             let Some(inner) = weak.upgrade() else { return };
-            if let Some(page) = inner.shown.borrow().as_ref()
-                && cx.set_source_surface(page, 0.0, 0.0).is_ok()
-            {
-                let _ = cx.paint();
-            }
+            inner.paint(cx);
         });
+        inner.watch_mouse();
 
         let weak = Rc::downgrade(&inner);
         probe.connect_resize(move |area, width, height| {
@@ -242,6 +281,122 @@ fn look(a: &Appearance) -> Look {
 }
 
 impl Inner {
+    fn paint(&self, cx: &cairo::Context) {
+        let Some(page) = self.shown.borrow().clone() else { return };
+        if cx.set_source_surface(&page, 0.0, 0.0).is_err() || cx.paint().is_err() {
+            return;
+        }
+        let k = self.zoom.get();
+        if k <= 0.0 {
+            return;
+        }
+        let dark = self.look.get().recolor.is_some_and(|p| p.dark);
+        for item in self.marks.borrow().iter() {
+            if let Anchor::Pdf { page, rects } = &item.anchor
+                && *page == self.page.get()
+                && let Err(e) = draw(cx, rects, item.mark, k, dark)
+            {
+                eprintln!("Không vẽ được đánh dấu: {e}");
+            }
+        }
+        let selecting = Mark::Highlight(Rgb(53, 132, 228));
+        if let Err(e) = draw(cx, &self.selection.borrow(), selecting, k, dark) {
+            eprintln!("Không vẽ được vùng chọn: {e}");
+        }
+    }
+
+    /// Kéo để bôi đen; bấm vào đoạn đã đánh dấu để sửa.
+    fn watch_mouse(self: &Rc<Self>) {
+        self.canvas.set_cursor_from_name(Some("text"));
+        let gesture = gtk::GestureDrag::new();
+        gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
+        let weak = Rc::downgrade(self);
+        gesture.connect_drag_begin(move |gesture, _, _| {
+            let Some(inner) = weak.upgrade() else { return };
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            inner.drag.fetch_add(1, Ordering::Relaxed);
+            inner.drop_selection();
+        });
+        let weak = Rc::downgrade(self);
+        gesture.connect_drag_update(move |gesture, dx, dy| {
+            if let Some(inner) = weak.upgrade()
+                && let Some((x, y)) = gesture.start_point()
+                && dx.hypot(dy) >= CLICK_SLOP
+            {
+                inner.select((x, y), (x + dx, y + dy), false);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        gesture.connect_drag_end(move |gesture, dx, dy| {
+            let Some(inner) = weak.upgrade() else { return };
+            let Some((x, y)) = gesture.start_point() else { return };
+            if dx.hypot(dy) >= CLICK_SLOP {
+                inner.select((x, y), (x + dx, y + dy), true);
+            } else {
+                inner.click(x, y);
+            }
+        });
+        self.canvas.add_controller(gesture);
+    }
+
+    fn select(&self, from: (f64, f64), to: (f64, f64), done: bool) {
+        let k = self.zoom.get();
+        if k <= 0.0 {
+            return;
+        }
+        let drag = if done {
+            self.drag.load(Ordering::Relaxed)
+        } else {
+            self.drag.fetch_add(1, Ordering::Relaxed) + 1
+        };
+        let _ = self.requests.send(Request::Select {
+            drag,
+            page: self.page.get(),
+            from: (from.0 / k, from.1 / k),
+            to: (to.0 / k, to.1 / k),
+            done,
+        });
+    }
+
+    fn click(&self, x: f64, y: f64) {
+        let k = self.zoom.get();
+        if k <= 0.0 {
+            return;
+        }
+        let hit = hit_test(&self.marks.borrow(), self.page.get(), (x / k, y / k));
+        let rects = self.marks.borrow().iter().find(|h| Some(h.id) == hit).and_then(|h| match &h.anchor {
+            Anchor::Pdf { rects, .. } => Some(rects.clone()),
+            Anchor::Epub(_) => None,
+        });
+        match (hit, rects) {
+            (Some(id), Some(rects)) => {
+                let at = self.on_screen(&rects);
+                self.emit(ReaderEvent::HighlightClicked { id, at });
+            }
+            _ => self.emit(ReaderEvent::SelectionCleared),
+        }
+    }
+
+    /// Chỗ của một đoạn trên widget của trình đọc.
+    fn on_screen(&self, rects: &[PdfRect]) -> ScreenRect {
+        let (b, k) = (bounds(rects), self.zoom.get());
+        let corner = gtk::graphene::Point::new((b.x * k) as f32, (b.y * k) as f32);
+        let corner = self.canvas.compute_point(&self.root, &corner).unwrap_or(corner);
+        ScreenRect {
+            x: corner.x() as i32,
+            y: corner.y() as i32,
+            width: (b.width * k) as i32,
+            height: (b.height * k) as i32,
+        }
+    }
+
+    fn drop_selection(&self) {
+        if !self.selection.borrow().is_empty() {
+            self.selection.borrow_mut().clear();
+            self.canvas.queue_draw();
+        }
+    }
+
     fn emit(&self, event: ReaderEvent) {
         let handler = self.handler.borrow().clone();
         if let Some(handler) = handler {
@@ -280,7 +435,7 @@ impl Inner {
     }
 
     fn show_current(&self) {
-        let Some(page) = self.cache.borrow().get(&self.page.get()).cloned() else {
+        let Some((page, pixels)) = self.cache.borrow().get(&self.page.get()).cloned() else {
             return;
         };
         let scale = f64::from(self.view.get().scale.max(1));
@@ -289,6 +444,7 @@ impl Inner {
             .set_content_width((f64::from(page.width()) / scale) as i32);
         self.canvas
             .set_content_height((f64::from(page.height()) / scale) as i32);
+        self.zoom.set(pixels / scale);
         self.shown.replace(Some(page));
         self.canvas.queue_draw();
     }
@@ -300,6 +456,10 @@ impl Inner {
         }
         let page = clamp_page(page, pages);
         if page != self.page.get() {
+            self.drag.fetch_add(1, Ordering::Relaxed);
+            self.selection.borrow_mut().clear();
+            // Ảnh trang cũ còn hiện cho tới khi trang mới về: chưa vẽ đè gì lên nó.
+            self.zoom.set(0.0);
             self.scrolled.vadjustment().set_value(0.0);
         }
         self.page.set(page);
@@ -340,8 +500,9 @@ impl Inner {
                 }
                 match result {
                     Ok(image) => {
+                        let scale = image.scale;
                         if let Some(surface) = surface(image) {
-                            self.cache.borrow_mut().insert(page, surface);
+                            self.cache.borrow_mut().insert(page, (surface, scale));
                         }
                         if page == self.page.get() {
                             self.show_current();
@@ -349,6 +510,18 @@ impl Inner {
                     }
                     Err(e) if page == self.page.get() => self.emit(ReaderEvent::Failed(e)),
                     Err(_) => {}
+                }
+            }
+            Response::Selection { drag, page, found, done } => {
+                if drag != self.drag.load(Ordering::Relaxed) || page != self.page.get() {
+                    return;
+                }
+                let (text, rects) = found.unwrap_or_default();
+                self.selection.replace(rects.clone());
+                self.canvas.queue_draw();
+                if done && !text.is_empty() {
+                    let at = self.on_screen(&rects);
+                    self.emit(ReaderEvent::Selected { anchor: Anchor::Pdf { page, rects }, text, at });
                 }
             }
         }
@@ -367,6 +540,8 @@ impl Reader for PdfReader {
         inner.cache.borrow_mut().clear();
         inner.shown.replace(None);
         inner.pages.set(0);
+        inner.zoom.set(0.0);
+        inner.selection.borrow_mut().clear();
         inner.start.set(match start {
             Some(Location::Pdf(page)) => page,
             _ => 0,
@@ -402,9 +577,14 @@ impl Reader for PdfReader {
         self.inner.show_page(page);
     }
 
-    fn set_highlights(&self, _items: &[Highlight]) {}
+    fn set_highlights(&self, items: &[Highlight]) {
+        self.inner.marks.replace(items.to_vec());
+        self.inner.canvas.queue_draw();
+    }
 
-    fn clear_selection(&self) {}
+    fn clear_selection(&self) {
+        self.inner.drop_selection();
+    }
 
     fn apply(&self, a: &Appearance) {
         self.inner.look.set(look(a));

@@ -3,6 +3,7 @@
 pub mod epub;
 pub mod pdf;
 pub mod pdf_core;
+pub mod pdf_marks;
 
 use std::fs::File;
 use std::io::{ErrorKind, Read};

@@ -14,6 +14,8 @@ use crate::reader::epub::EpubReader;
 use crate::reader::pdf::PdfReader;
 use crate::reader::{Format, Location, OpenError, Reader, ReaderEvent, inspect};
 use crate::store::{Library, Settings, Store};
+use crate::theme::{Appearance, palette};
+use crate::ui::appearance::{AppearancePanel, theme_css};
 
 struct Current {
     path: PathBuf,
@@ -30,7 +32,10 @@ struct Inner {
     percent: gtk::Label,
     store: Rc<Store>,
     library: RefCell<Library>,
-    settings: RefCell<Settings>,
+    settings: Rc<RefCell<Settings>>,
+    appearance_button: gtk::MenuButton,
+    colours: gtk::CssProvider,
+    settings_pending: Cell<bool>,
     current: RefCell<Option<Current>>,
     /// Tăng mỗi lần mở sách, để sự kiện của sách cũ bị bỏ qua.
     session: Cell<u64>,
@@ -48,6 +53,12 @@ impl ReaderWindow {
         let header = adw::HeaderBar::builder().title_widget(&title).build();
         let open_button = gtk::Button::with_label("Mở sách");
         header.pack_start(&open_button);
+        let appearance_button = gtk::MenuButton::builder()
+            .label("Aa")
+            .tooltip_text("Màu giấy và kiểu chữ")
+            .visible(false)
+            .build();
+        header.pack_end(&appearance_button);
 
         let empty = adw::StatusPage::builder()
             .icon_name("accessories-dictionary-symbolic")
@@ -92,6 +103,14 @@ impl ReaderWindow {
             .default_height(720)
             .content(&toolbar)
             .build();
+        window.add_css_class("readbok");
+        bottom.add_css_class("bottom-bar");
+        let colours = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(
+            &gtk::prelude::WidgetExt::display(&window),
+            &colours,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
 
         let library = store.load_library();
         let settings = store.load_settings();
@@ -105,13 +124,17 @@ impl ReaderWindow {
             percent,
             store,
             library: RefCell::new(library),
-            settings: RefCell::new(settings),
+            settings: Rc::new(RefCell::new(settings)),
+            appearance_button,
+            colours,
+            settings_pending: Cell::new(false),
             current: RefCell::new(None),
             session: Cell::new(0),
             save_pending: Cell::new(false),
         });
         let this = ReaderWindow { inner };
         this.connect(&open_button, &prev, &next);
+        this.inner.paint();
         this
     }
 
@@ -157,8 +180,9 @@ impl ReaderWindow {
             let Some(inner) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            // Đang có hộp thoại (ví dụ ô mật khẩu) thì không giành phím.
-            if inner.window.visible_dialog().is_some() {
+            // Đang có hộp thoại hay bảng "Aa" thì không giành phím.
+            let panel_open = inner.appearance_button.popover().is_some_and(|p| p.is_visible());
+            if panel_open || inner.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
             match key {
@@ -200,6 +224,7 @@ impl ReaderWindow {
         let keep = self.clone();
         inner.window.connect_close_request(move |_| {
             keep.inner.save_library();
+            keep.inner.save_settings();
             glib::Propagation::Proceed
         });
     }
@@ -264,6 +289,14 @@ impl ReaderWindow {
         inner.title.set_title(&name);
         inner.title.set_subtitle("");
         reader.open(path, start, password);
+        let weak = Rc::downgrade(inner);
+        let panel = AppearancePanel::new(inner.settings.clone(), format, move |a| {
+            if let Some(inner) = weak.upgrade() {
+                inner.appearance_changed(a);
+            }
+        });
+        inner.appearance_button.set_popover(Some(&panel));
+        inner.appearance_button.set_visible(true);
         inner.current.replace(Some(Current { path: path.to_path_buf(), reader }));
     }
 
@@ -350,6 +383,40 @@ impl Inner {
         self.save_pending.set(false);
         if let Err(e) = self.store.save_library(&self.library.borrow()) {
             eprintln!("Không lưu được thư viện: {e}");
+        }
+    }
+
+    /// Tô cửa sổ theo theme hiện tại.
+    fn paint(&self) {
+        let theme = self.settings.borrow().appearance.theme;
+        let colours = palette(&theme);
+        adw::StyleManager::default().set_color_scheme(if colours.dark {
+            adw::ColorScheme::ForceDark
+        } else {
+            adw::ColorScheme::ForceLight
+        });
+        self.colours.load_from_string(&theme_css(&colours));
+    }
+
+    fn appearance_changed(self: &Rc<Self>, a: &Appearance) {
+        self.paint();
+        if let Some(reader) = self.reader() {
+            reader.apply(a);
+        }
+        if !self.settings_pending.replace(true) {
+            let inner = self.clone();
+            glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                if inner.settings_pending.get() {
+                    inner.save_settings();
+                }
+            });
+        }
+    }
+
+    fn save_settings(&self) {
+        self.settings_pending.set(false);
+        if let Err(e) = self.store.save_settings(&self.settings.borrow()) {
+            eprintln!("Không lưu được cài đặt: {e}");
         }
     }
 

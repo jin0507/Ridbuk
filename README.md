@@ -21,6 +21,10 @@ sudo apt install libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libpoppler-g
 - Thanh trên và dưới tự ẩn khi đọc, rê chuột sát mép thì hiện. Tắt ở "Aa" → Trang.
 - Thanh tiến độ có vạch chia phần; nhảy đi đâu cũng có nút quay lại. ⓘ xem thông tin sách.
 - "Aa" → Trang: cuộn thay vì lật trang, ngắt từ, bề rộng cột (EPUB).
+- Thư viện có ô tìm theo tên sách, tác giả (gõ không dấu cũng ra).
+- Ghi chú: nút ⋮ ở tab Ghi chú để xuất Markdown/JSON hoặc nhập lại. "Trích dẫn" chép kèm nguồn.
+- Ctrl +/-/0 phóng to, thu nhỏ, về mặc định. "Aa" → Trang có "Đảo màu ảnh ở nền tối" (EPUB).
+- In sách PDF: Ctrl+P, hoặc ⓘ → In…
 - Đánh dấu và ghi chú: bôi đen chữ, bấm nút bút. Chọn màu hoặc kiểu gạch, gõ ghi chú (tự lưu). Bấm lại đoạn đã đánh dấu để sửa hay xóa.
 - Thanh bên có ba tab: Mục lục, Ghi chú (lọc được), Đánh dấu.
 - Ghi chú lưu ở `~/.local/share/readbok/notes/`, đi theo nội dung file: đổi tên hay chuyển chỗ sách vẫn còn. PDF bản scan không bôi đen được.

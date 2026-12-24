@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::notes::Notes;
 use crate::reader::Location;
 use crate::theme::{Appearance, Theme};
 
@@ -122,6 +123,15 @@ impl Store {
     }
     pub fn save_library(&self, l: &Library) -> io::Result<()> {
         save(&self.data_dir.join("library.json"), l)
+    }
+    fn notes_path(&self, id: &str) -> PathBuf {
+        self.data_dir.join("notes").join(format!("{id}.json"))
+    }
+    pub fn load_notes(&self, id: &str) -> Notes {
+        load(&self.notes_path(id))
+    }
+    pub fn save_notes(&self, id: &str, n: &Notes) -> io::Result<()> {
+        save(&self.notes_path(id), n)
     }
     pub fn cover_path(&self, name: &str) -> PathBuf {
         self.data_dir.join("covers").join(name)

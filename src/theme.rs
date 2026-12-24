@@ -183,7 +183,7 @@ pub fn epub_css(a: &Appearance) -> String {
 
 /// Đổi màu bộ đệm cairo ARGB32 (byte theo thứ tự B, G, R, A).
 pub fn recolor_argb32(data: &mut [u8], p: &Palette) {
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         if p.dark {
             let l = luminance(px[2], px[1], px[0]);
             let c = mix(p.fg, p.bg, l);

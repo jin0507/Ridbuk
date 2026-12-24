@@ -6,6 +6,7 @@ use std::path::Path;
 use gtk4::glib::{self, translate::ToGlibPtr};
 use poppler::ffi;
 
+use crate::notes::PdfRect;
 use crate::reader::{Location, OpenError, TocEntry};
 use crate::theme::{Palette, PdfZoom, recolor_argb32};
 
@@ -190,6 +191,41 @@ impl PdfDoc {
 }
 
 impl PdfDoc {
+    /// Chữ nằm giữa hai điểm (điểm PDF, gốc trên-trái), và các khung bao từng dòng.
+    pub fn select(&self, page: u32, from: (f64, f64), to: (f64, f64)) -> Option<(String, Vec<PdfRect>)> {
+        /// Poppler trả vùng chọn theo số nguyên, nên tính ở tỉ lệ lớn rồi chia lại.
+        const PRECISION: f64 = 4.0;
+        if (from.0 - to.0).hypot(from.1 - to.1) < 2.0 {
+            return None;
+        }
+        let page = self.doc.page(i32::try_from(page).ok()?)?;
+        let (width, height) = page.size();
+        // Đưa về thứ tự đọc để kéo xuôi hay ngược đều như nhau.
+        let (from, to) = if (from.1, from.0) <= (to.1, to.0) { (from, to) } else { (to, from) };
+        let mut area = poppler::Rectangle::new();
+        area.set_x1(from.0.clamp(0.0, width));
+        area.set_y1(from.1.clamp(0.0, height));
+        area.set_x2(to.0.clamp(0.0, width));
+        area.set_y2(to.1.clamp(0.0, height));
+        let text = page.selected_text(poppler::SelectionStyle::Glyph, &mut area)?;
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let region = page.selected_region(PRECISION, poppler::SelectionStyle::Glyph, &mut area)?;
+        let rects: Vec<PdfRect> = (0..region.num_rectangles())
+            .map(|i| region.rectangle(i))
+            .filter(|r| r.width() > 0 && r.height() > 0)
+            .map(|r| PdfRect {
+                x: f64::from(r.x()) / PRECISION,
+                y: f64::from(r.y()) / PRECISION,
+                width: f64::from(r.width()) / PRECISION,
+                height: f64::from(r.height()) / PRECISION,
+            })
+            .collect();
+        (!rects.is_empty()).then(|| (text.to_string(), rects))
+    }
+
     pub fn render_or_placeholder(
         &self,
         page: u32,
@@ -379,5 +415,64 @@ mod tests {
         let image = doc.render_or_placeholder(1, 100, 200, PdfZoom::FitPage, None).unwrap();
         assert!(image.width > 0 && image.height > 0);
         assert_eq!(image.data.len(), (image.stride * image.height) as usize);
+    }
+
+    /// Một trang 200×400 pt có hai dòng chữ (đường chân ở y = 50 và y = 90), và một trang trắng.
+    fn text_sample() -> (TempDir, PathBuf) {
+        let d = tempdir().unwrap();
+        let path = d.path().join("chữ.pdf");
+        let surface = cairo::PdfSurface::new(200.0, 400.0, &path).unwrap();
+        let cx = cairo::Context::new(&surface).unwrap();
+        cx.set_font_size(12.0);
+        cx.move_to(20.0, 50.0);
+        cx.show_text("hello world").unwrap();
+        cx.move_to(20.0, 90.0);
+        cx.show_text("second line").unwrap();
+        cx.show_page().unwrap();
+        cx.show_page().unwrap();
+        drop(cx);
+        surface.finish();
+        (d, path)
+    }
+
+    #[test]
+    fn dragging_across_a_line_selects_it() {
+        let (_d, p) = text_sample();
+        let (text, rects) = open(&p).select(0, (0.0, 46.0), (199.0, 46.0)).unwrap();
+        assert_eq!(text.trim(), "hello world");
+        assert_eq!(rects.len(), 1);
+        let r = rects[0];
+        assert!((r.x - 20.0).abs() < 3.0 && r.y < 46.0 && r.y + r.height > 46.0 && r.width > 40.0, "{r:?}");
+    }
+
+    #[test]
+    fn dragging_backwards_selects_the_same() {
+        let (_d, p) = text_sample();
+        let doc = open(&p);
+        assert_eq!(doc.select(0, (199.0, 86.0), (0.0, 46.0)), doc.select(0, (0.0, 46.0), (199.0, 86.0)));
+    }
+
+    #[test]
+    fn two_lines_give_two_rects() {
+        let (_d, p) = text_sample();
+        let (text, rects) = open(&p).select(0, (0.0, 46.0), (199.0, 86.0)).unwrap();
+        assert!(text.contains("hello") && text.contains("second"), "{text}");
+        assert_eq!(rects.len(), 2);
+    }
+
+    #[test]
+    fn outside_the_page_is_clamped() {
+        let (_d, p) = text_sample();
+        let (text, _) = open(&p).select(0, (-500.0, -500.0), (5000.0, 5000.0)).unwrap();
+        assert!(text.contains("hello") && text.contains("second"), "{text}");
+    }
+
+    #[test]
+    fn a_click_or_blank_page_selects_nothing() {
+        let (_d, p) = text_sample();
+        let doc = open(&p);
+        assert_eq!(doc.select(0, (30.0, 46.0), (30.5, 46.0)), None);
+        assert_eq!(doc.select(1, (0.0, 0.0), (199.0, 399.0)), None);
+        assert_eq!(doc.select(99, (0.0, 0.0), (199.0, 399.0)), None);
     }
 }

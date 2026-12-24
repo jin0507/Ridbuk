@@ -346,17 +346,40 @@ fn epub_rows(content: &gtk::Box, controls: &Rc<Controls>, now: &Appearance) {
     let c = controls.clone();
     scrolled.connect_toggled(move |b| c.change(|a| a.scrolled = b.is_active()));
     content.append(&scrolled);
+
+    let invert = gtk::CheckButton::with_label("Đảo màu ảnh ở nền tối");
+    invert.set_active(now.invert_images);
+    let c = controls.clone();
+    invert.connect_toggled(move |b| c.change(|a| a.invert_images = b.is_active()));
+    content.append(&invert);
 }
 
 fn pdf_rows(content: &gtk::Box, controls: &Rc<Controls>, now: &Appearance) {
-    let zoom = gtk::DropDown::from_strings(&["Vừa rộng", "Vừa trang"]);
-    zoom.set_selected(u32::from(now.pdf_zoom == PdfZoom::FitPage));
-    let c = controls.clone();
+    let zoom = gtk::DropDown::from_strings(&["Vừa rộng", "Vừa trang", "Tùy chỉnh"]);
+    let percent = gtk::SpinButton::with_range(30.0, 400.0, 10.0);
+    let (selected, value) = match now.pdf_zoom {
+        PdfZoom::FitWidth => (0, 100),
+        PdfZoom::FitPage => (1, 100),
+        PdfZoom::Percent(p) => (2, p),
+    };
+    zoom.set_selected(selected);
+    percent.set_value(f64::from(value));
+    let (c, spin) = (controls.clone(), percent.clone());
     zoom.connect_selected_notify(move |d| {
-        let zoom = if d.selected() == 1 { PdfZoom::FitPage } else { PdfZoom::FitWidth };
+        let zoom = match d.selected() {
+            0 => PdfZoom::FitWidth,
+            1 => PdfZoom::FitPage,
+            _ => PdfZoom::Percent(spin.value_as_int() as u32),
+        };
         c.change(|a| a.pdf_zoom = zoom);
     });
+    let (c, list) = (controls.clone(), zoom.clone());
+    percent.connect_value_changed(move |s| {
+        list.set_selected(2);
+        c.change(|a| a.pdf_zoom = PdfZoom::Percent(s.value_as_int() as u32));
+    });
     row(content, "Thu phóng", &zoom);
+    row(content, "Phóng %", &percent);
 
     let keep = gtk::CheckButton::with_label("Giữ màu gốc của trang");
     keep.set_active(now.pdf_keep_colors);

@@ -17,6 +17,14 @@ type OnLocation = Rc<dyn Fn(Location)>;
 type OnId = Rc<dyn Fn(u64)>;
 type OnHit = Rc<dyn Fn(Anchor)>;
 
+#[derive(Clone, Copy)]
+pub enum Transfer {
+    Markdown,
+    Json,
+    Import,
+}
+type OnTransfer = Rc<RefCell<Option<Rc<dyn Fn(Transfer)>>>>;
+
 /// Tab "Ghi chú": giữ bản sao để lọc mà không cần hỏi lại cửa sổ.
 struct NoteList {
     groups: gtk::Box,
@@ -117,6 +125,7 @@ impl NoteList {
 }
 
 pub struct Sidebar {
+    transfer: OnTransfer,
     root: gtk::Box,
     search: gtk::SearchEntry,
     status: gtk::Label,
@@ -205,7 +214,39 @@ impl Sidebar {
         };
         let notes_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         notes_page.append(&scrolled(notes.groups.upcast_ref()));
-        notes_page.append(&notes.search);
+        let transfer: OnTransfer = Rc::default();
+        let choices = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let menu = gtk::Popover::builder().child(&choices).build();
+        for (label, what) in [
+            ("Xuất ra Markdown…", Transfer::Markdown),
+            ("Xuất để nhập lại (JSON)…", Transfer::Json),
+            ("Nhập ghi chú…", Transfer::Import),
+        ] {
+            let button = gtk::Button::with_label(label);
+            button.add_css_class("flat");
+            let (transfer, menu) = (transfer.clone(), menu.downgrade());
+            button.connect_clicked(move |_| {
+                if let Some(menu) = menu.upgrade() {
+                    menu.popdown();
+                }
+                let run = transfer.borrow().clone();
+                if let Some(run) = run {
+                    run(what);
+                }
+            });
+            choices.append(&button);
+        }
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("Xuất, nhập ghi chú")
+            .popover(&menu)
+            .margin_end(8)
+            .build();
+        notes.search.set_hexpand(true);
+        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        tools.append(&notes.search);
+        tools.append(&more);
+        notes_page.append(&tools);
 
         let pages = adw::ViewStack::new();
         pages.set_vexpand(true);
@@ -277,9 +318,14 @@ impl Sidebar {
             contents,
             bookmarks,
             notes,
+            transfer,
             on_go,
             on_delete: Rc::new(on_delete),
         }
+    }
+
+    pub fn connect_transfer(&self, run: impl Fn(Transfer) + 'static) {
+        self.transfer.replace(Some(Rc::new(run)));
     }
 
     pub fn widget(&self) -> &gtk::Box {

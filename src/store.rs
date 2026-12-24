@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use gtk4::gdk_pixbuf::PixbufLoader;
+use gtk4::glib;
 use gtk4::gdk_pixbuf::prelude::*;
 use md5::{Digest, Md5};
 use serde::de::DeserializeOwned;
@@ -79,6 +80,16 @@ impl Library {
         let path = key(path);
         self.books.retain(|b| b.path != path);
     }
+    /// Sách có tên hoặc tác giả chứa `query`, mới mở trước; không phân biệt hoa thường và dấu.
+    pub fn search(&self, query: &str) -> Vec<&BookEntry> {
+        let query = plain(query.trim());
+        let mut found = self.recent();
+        found.retain(|b| {
+            plain(&b.title).contains(&query)
+                || b.author.as_deref().is_some_and(|a| plain(a).contains(&query))
+        });
+        found
+    }
     pub fn recent(&self) -> Vec<&BookEntry> {
         let mut all: Vec<&BookEntry> = self.books.iter().collect();
         all.sort_by_key(|b| std::cmp::Reverse(b.opened_at));
@@ -112,8 +123,11 @@ impl NoteKeeper {
     }
 
     /// Bản chưa lưu được (nếu có) mới hơn bản trên đĩa.
-    pub fn load(&self, store: &Store, id: &str) -> Notes {
-        self.unsaved.get(id).cloned().unwrap_or_else(|| store.load_notes(id))
+    pub fn load(&self, store: &Store, id: &str) -> Result<Notes, Damaged> {
+        match self.unsaved.get(id) {
+            Some(notes) => Ok(notes.clone()),
+            None => store.read_notes(id),
+        }
     }
 
     /// Ghi lại mọi thứ còn nợ; trả lỗi đầu tiên nếu vẫn chưa được.
@@ -173,7 +187,11 @@ impl Store {
         self.data_dir.join("notes").join(format!("{id}.json"))
     }
     pub fn load_notes(&self, id: &str) -> Notes {
-        load(&self.notes_path(id))
+        self.read_notes(id).unwrap_or_default()
+    }
+    /// Như `load_notes`, nhưng nói rõ khi file hỏng.
+    pub fn read_notes(&self, id: &str) -> Result<Notes, Damaged> {
+        read(&self.notes_path(id))
     }
     pub fn save_notes(&self, id: &str, n: &Notes) -> io::Result<()> {
         save(&self.notes_path(id), n)
@@ -190,6 +208,16 @@ impl Store {
     }
 }
 
+/// Chữ thường, bỏ dấu tiếng Việt.
+fn plain(text: &str) -> String {
+    glib::normalize(text, glib::NormalizeMode::Default)
+        .chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == 'đ' { 'd' } else { c })
+        .collect()
+}
+
 /// Khóa của một cuốn sách: đường dẫn chuẩn, hoặc giữ nguyên nếu file không còn.
 fn key(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
@@ -198,12 +226,23 @@ fn key(path: &Path) -> PathBuf {
 /// File thiếu thì dùng mặc định. File hỏng hoặc không đọc được thì đổi tên thành
 /// `.bak`, để lần lưu sau không ghi đè mất nó.
 fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
+    read(path).unwrap_or_default()
+}
+
+/// File hỏng hoặc không đọc được. `backup` là chỗ đã cất bản gốc; `None` nghĩa là
+/// không cất được, nên đừng ghi đè lên nó.
+#[derive(Debug, PartialEq)]
+pub struct Damaged {
+    pub backup: Option<PathBuf>,
+}
+
+fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T, Damaged> {
     let parsed = match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return T::default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
         Err(_) => None,
     };
-    parsed.unwrap_or_else(|| {
+    parsed.ok_or_else(|| {
         // Không đè lên bản sao lưu cũ.
         let free = (0..1000)
             .map(|i| match i {
@@ -211,10 +250,7 @@ fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
                 _ => path.with_extension(format!("json.bak{i}")),
             })
             .find(|p| !p.exists());
-        if let Some(backup) = free {
-            let _ = fs::rename(path, backup);
-        }
-        T::default()
+        Damaged { backup: free.filter(|to| fs::rename(path, to).is_ok()) }
     })
 }
 
@@ -499,10 +535,40 @@ mod tests {
         let mut keeper = NoteKeeper::default();
         assert!(keeper.save(&store, "a", &notes).is_err());
         assert!(keeper.has_unsaved());
-        assert_eq!(keeper.load(&store, "a"), notes);
+        assert_eq!(keeper.load(&store, "a"), Ok(notes.clone()));
         assert!(keeper.retry(&store).is_err() && keeper.has_unsaved());
         std::fs::remove_file(d.path().join("d/notes")).unwrap();
         assert!(keeper.retry(&store).is_ok() && !keeper.has_unsaved());
         assert_eq!(store.load_notes("a"), notes);
+    }
+
+    #[test]
+    fn library_search_ignores_case_and_accents() {
+        let mut lib = Library::default();
+        lib.books.push(BookEntry { title: "Đất Rừng Phương Nam".into(), author: Some("Đoàn Giỏi".into()), ..BookEntry::default() });
+        lib.books.push(BookEntry { title: "Dế Mèn".into(), ..BookEntry::default() });
+        let found = |q: &str| lib.search(q).len();
+        assert_eq!((found("dat rung"), found("ĐOÀN gioi"), found("de men"), found("  "), found("zzz")), (1, 1, 1, 2, 0));
+    }
+
+    #[test]
+    fn damaged_notes_are_reported_and_never_overwritten_without_a_backup() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::new(d.path().join("c"), d.path().join("d"));
+        let file = d.path().join("d/notes/a.json");
+        assert_eq!(store.read_notes("a"), Ok(Notes::default()));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"{hong").unwrap();
+        let Err(Damaged { backup: Some(backup) }) = store.read_notes("a") else { panic!("phải báo hỏng") };
+        assert_eq!(std::fs::read(backup).unwrap(), b"{hong");
+        // Không đổi tên được (thư mục khóa): báo không có bản sao, file gốc còn nguyên.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&file, b"{hong2").unwrap();
+        let dir = file.parent().unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = store.read_notes("a");
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(result, Err(Damaged { backup: None }));
+        assert_eq!(std::fs::read(&file).unwrap(), b"{hong2");
     }
 }

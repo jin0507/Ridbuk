@@ -109,6 +109,8 @@ pub enum PdfZoom {
     #[default]
     FitWidth,
     FitPage,
+    /// Phần trăm so với vừa rộng.
+    Percent(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130,6 +132,8 @@ pub struct Appearance {
     pub max_width: u32,
     /// Ẩn thanh trên và dưới khi đang đọc.
     pub autohide: bool,
+    /// EPUB: đảo màu ảnh khi nền tối.
+    pub invert_images: bool,
 }
 
 impl Default for Appearance {
@@ -148,6 +152,7 @@ impl Default for Appearance {
             hyphenate: true,
             max_width: 720,
             autohide: true,
+            invert_images: false,
         }
     }
 }
@@ -168,8 +173,35 @@ impl Appearance {
             margin: self.margin.min(120),
             columns: self.columns.clamp(1, 2),
             max_width: self.max_width.clamp(400, 1400),
+            pdf_zoom: match self.pdf_zoom {
+                PdfZoom::Percent(p) => PdfZoom::Percent(p.clamp(30, 400)),
+                other => other,
+            },
             ..self
         }
+    }
+}
+
+impl Appearance {
+    /// Phóng to (`step` > 0), thu nhỏ (< 0) hoặc về mặc định (0).
+    pub fn zoomed(&self, pdf: bool, step: i8) -> Appearance {
+        let mut a = self.clone();
+        if pdf {
+            let now = match a.pdf_zoom {
+                PdfZoom::Percent(p) => p,
+                _ => 100,
+            };
+            a.pdf_zoom = match step {
+                0 => PdfZoom::FitWidth,
+                s => PdfZoom::Percent(now.saturating_add_signed(10 * i32::from(s.signum()))),
+            };
+        } else {
+            a.font_size = match step {
+                0 => Appearance::default().font_size,
+                s => a.font_size.saturating_add_signed(i32::from(s.signum())),
+            };
+        }
+        a.clamped()
     }
 }
 
@@ -183,12 +215,18 @@ pub fn epub_css(a: &Appearance) -> String {
     let align = if a.justify { "p, li, blockquote, dd { text-align: justify; }\n" } else { "" };
     let hyphens = if a.hyphenate { "auto" } else { "manual" };
     let hyphens = format!("p, li, blockquote, dd {{ hyphens: {hyphens}; -webkit-hyphens: {hyphens}; }}\n");
+    // Đảo màu rồi xoay sắc độ lại, để màu trong ảnh không bị ngược.
+    let images = if a.invert_images && p.dark {
+        "img, svg image { filter: invert(1) hue-rotate(180deg); }\n"
+    } else {
+        ""
+    };
     format!(
         "html, body {{ background: {bg} !important; color: {fg} !important; }}\n\
          body * {{ background-color: transparent !important; color: {fg} !important; }}\n\
          html {{ font-size: {size}px; }}\n\
          p, li, blockquote, dd {{ line-height: {lh} !important; }}\n\
-         {align}{hyphens}{family}",
+         {align}{hyphens}{images}{family}",
         size = a.font_size,
         lh = a.line_height,
         family = family.unwrap_or_default(),
@@ -322,5 +360,29 @@ mod tests {
         assert_eq!(Rgb::parse("#ffdb8"), None);
         assert_eq!(Rgb::parse("#gggggg"), None);
         assert_eq!(Rgb::parse("#ééé"), None);
+    }
+
+    #[test]
+    fn images_invert_only_when_asked_and_dark() {
+        let mut a = Appearance { theme: Theme::from_preset(Preset::Dark), ..Appearance::default() };
+        assert!(!epub_css(&a).contains("invert"));
+        a.invert_images = true;
+        assert!(epub_css(&a).contains("invert(1)"));
+        a.theme = Theme::from_preset(Preset::Yellow);
+        assert!(!epub_css(&a).contains("invert"));
+    }
+
+    #[test]
+    fn quick_zoom_steps_and_resets() {
+        let a = Appearance::default();
+        assert_eq!(a.zoomed(false, 1).font_size, 19);
+        assert_eq!(a.zoomed(false, -1).font_size, 17);
+        assert_eq!(a.zoomed(false, 1).zoomed(false, 0).font_size, 18);
+        assert_eq!(a.zoomed(true, 1).pdf_zoom, PdfZoom::Percent(110));
+        assert_eq!(a.zoomed(true, -1).zoomed(true, -1).pdf_zoom, PdfZoom::Percent(80));
+        assert_eq!(a.zoomed(true, 1).zoomed(true, 0).pdf_zoom, PdfZoom::FitWidth);
+        let big = Appearance { pdf_zoom: PdfZoom::Percent(9999), font_size: 40, ..a };
+        assert_eq!(big.clone().clamped().pdf_zoom, PdfZoom::Percent(400));
+        assert_eq!(big.zoomed(false, 1).font_size, 40);
     }
 }

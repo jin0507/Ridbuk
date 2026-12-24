@@ -42,6 +42,8 @@ enum Message {
         #[serde(default)]
         ticks: Vec<f64>,
         #[serde(default)]
+        fixed: bool,
+        #[serde(default)]
         info: Vec<(String, String)>,
     },
     Relocate {
@@ -126,7 +128,8 @@ fn toc(entries: Vec<TocMessage>) -> Vec<TocEntry> {
 /// Đọc một tin nhắn từ trang sách. Trả `None` nếu không hiểu được.
 pub fn parse_message(json: &str) -> Option<ReaderEvent> {
     Some(match serde_json::from_str(json).ok()? {
-        Message::Ready { title, author, cover, toc: entries, ticks, info } => ReaderEvent::Ready {
+        Message::Ready { title, author, cover, toc: entries, ticks, info, fixed } => ReaderEvent::Ready {
+            can_mark: !fixed,
             title,
             author,
             cover_png: cover.and_then(|c| base64::engine::general_purpose::STANDARD.decode(c).ok()),

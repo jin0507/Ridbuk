@@ -153,7 +153,14 @@ fn worker(
                 if id != search_now.load(Ordering::Relaxed) {
                     continue;
                 }
-                let Some(doc) = &doc else { continue };
+                let Some(doc) = &doc else {
+                    // File không mở được: vẫn báo xong.
+                    let done = Response::Search { id, query, hits: Vec::new(), next: None };
+                    if responses.send_blocking(done).is_err() {
+                        break;
+                    }
+                    continue;
+                };
                 // Mỗi đợt vài trang, để lật trang không phải đợi tìm hết sách.
                 let end = from.saturating_add(SEARCH_BATCH).min(doc.pages());
                 let hits: Vec<Hit> = (from..end)
@@ -225,8 +232,10 @@ struct Inner {
     /// Đánh số các lần kéo chuột, để bỏ kết quả cũ.
     drag: Arc<AtomicU64>,
     search: Arc<AtomicU64>,
-    /// Vùng cần cuộn tới khi ảnh trang đã về.
-    scroll_to: Cell<Option<f64>>,
+    /// Trang và độ cao cần cuộn tới khi ảnh trang đó đã về.
+    scroll_to: Cell<Option<(u32, f64)>>,
+    /// File đang mở và mật khẩu, để mở lại khi in.
+    file: RefCell<Option<(PathBuf, Option<String>)>>,
 }
 
 pub struct PdfReader {
@@ -285,6 +294,7 @@ impl PdfReader {
             drag,
             search,
             scroll_to: Cell::new(None),
+            file: RefCell::default(),
         });
 
         let weak = Rc::downgrade(&inner);
@@ -497,7 +507,9 @@ impl Inner {
         self.zoom.set(pixels / scale);
         self.shown.replace(Some(page));
         self.canvas.queue_draw();
-        if let Some(y) = self.scroll_to.take() {
+        if let Some((target, y)) = self.scroll_to.take()
+            && target == self.page.get()
+        {
             let (scrolled, at) = (self.scrolled.clone(), (y * self.zoom.get() - 120.0).max(0.0));
             // Đợi khung vẽ nhận kích thước mới rồi mới cuộn được.
             glib::idle_add_local_once(move || scrolled.vadjustment().set_value(at));
@@ -516,6 +528,9 @@ impl Inner {
             // Ảnh trang cũ còn hiện cho tới khi trang mới về: chưa vẽ đè gì lên nó.
             self.zoom.set(0.0);
             self.scrolled.vadjustment().set_value(0.0);
+            if self.scroll_to.get().is_some_and(|(target, _)| target != page) {
+                self.scroll_to.set(None);
+            }
         }
         self.page.set(page);
         self.show_current();
@@ -548,6 +563,7 @@ impl Inner {
                             .collect();
                         ticks.dedup();
                         self.emit(ReaderEvent::Ready {
+                            can_mark: true,
                             ticks,
                             info: info.info,
                             title: info.title,
@@ -618,6 +634,7 @@ impl Reader for PdfReader {
         inner.pages.set(0);
         inner.zoom.set(0.0);
         inner.selection.borrow_mut().clear();
+        inner.file.replace(Some((path.to_path_buf(), password.map(str::to_owned))));
         inner.start.set(match start {
             Some(Location::Pdf(page)) => page,
             _ => 0,
@@ -678,10 +695,32 @@ impl Reader for PdfReader {
     fn show_hit(&self, anchor: &Anchor) {
         let Anchor::Pdf { page, rects } = anchor else { return };
         let inner = &self.inner;
-        inner.scroll_to.set(Some(bounds(rects).y));
+        inner.scroll_to.set(Some((*page, bounds(rects).y)));
         inner.show_page(*page);
         inner.selection.replace(rects.clone());
         inner.show_current();
+    }
+
+    fn print(&self, parent: &gtk::Window) {
+        let Some((path, password)) = self.inner.file.borrow().clone() else { return };
+        // Bản riêng cho việc in: `PdfDoc` của luồng dựng trang không dùng chung được.
+        let doc = match PdfDoc::open(&path, password.as_deref()) {
+            Ok(doc) => Rc::new(doc),
+            Err(_) => return eprintln!("Không mở lại được file để in"),
+        };
+        let operation = gtk::PrintOperation::new();
+        operation.set_n_pages(i32::try_from(doc.pages()).unwrap_or(i32::MAX));
+        operation.set_current_page(i32::try_from(self.inner.page.get()).unwrap_or(0));
+        operation.set_embed_page_setup(true);
+        operation.connect_draw_page(move |_, context, page| {
+            let page = u32::try_from(page).unwrap_or(0);
+            if !doc.print_page(page, &context.cairo_context(), context.width(), context.height()) {
+                eprintln!("Không in được trang {}", page + 1);
+            }
+        });
+        if let Err(e) = operation.run(gtk::PrintOperationAction::PrintDialog, Some(parent)) {
+            eprintln!("Không in được: {e}");
+        }
     }
 
     fn apply(&self, a: &Appearance) {

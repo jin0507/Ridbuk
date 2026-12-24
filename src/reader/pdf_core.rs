@@ -186,6 +186,7 @@ impl PdfDoc {
         let scale = match zoom {
             PdfZoom::FitWidth => by_width,
             PdfZoom::FitPage => by_width.min(f64::from(view_h.max(1)) / ph),
+            PdfZoom::Percent(p) => by_width * f64::from(p) / 100.0,
         }
         .min(MAX_SIDE / pw.max(ph));
         let width = ((pw * scale).round() as i32).max(1);
@@ -287,6 +288,26 @@ impl PdfDoc {
             at += needle.len();
         }
         hits
+    }
+
+    /// Vẽ một trang lên tờ giấy `width` x `height`, giữ tỉ lệ và căn giữa.
+    /// Trả `false` nếu không có trang đó hoặc vẽ lỗi.
+    pub fn print_page(&self, page: u32, cx: &cairo::Context, width: f64, height: f64) -> bool {
+        let Some(page) = i32::try_from(page).ok().and_then(|p| self.doc.page(p)) else {
+            return false;
+        };
+        let (pw, ph) = page.size();
+        if !(pw > 0.0 && ph > 0.0 && width > 0.0 && height > 0.0) {
+            return false;
+        }
+        let scale = (width / pw).min(height / ph);
+        if cx.save().is_err() {
+            return false;
+        }
+        cx.translate((width - pw * scale) / 2.0, (height - ph * scale) / 2.0);
+        cx.scale(scale, scale);
+        page.render_for_printing(cx);
+        cx.restore().is_ok() && cx.status().is_ok()
     }
 
     pub fn render_or_placeholder(
@@ -644,5 +665,23 @@ mod tests {
         assert!(hits[0].0.contains("first line yellow paper continues"), "{}", hits[0].0);
         assert!(hits[1].0.ends_with("a yellow paper end"), "{}", hits[1].0);
         assert!(hits[1].1[0].y > hits[0].1[1].y);
+    }
+
+    #[test]
+    fn a_page_prints_onto_paper_of_another_size() {
+        let (_d, p) = text_sample();
+        let mut sheet = cairo::ImageSurface::create(cairo::Format::ARgb32, 100, 100).unwrap();
+        {
+            let cx = cairo::Context::new(&sheet).unwrap();
+            assert!(open(&p).print_page(0, &cx, 100.0, 100.0));
+            assert!(!open(&p).print_page(99, &cx, 100.0, 100.0));
+        }
+        sheet.flush();
+        let stride = sheet.stride() as usize;
+        let data = sheet.data().unwrap();
+        // Trang 200x400 vừa tờ 100x100 thì rộng 50, nằm giữa: chữ chỉ ở cột 25..75.
+        let inked = |x: usize| (0..100).any(|y| data[y * stride + x * 4 + 3] != 0);
+        assert!((25..75).any(inked));
+        assert!(!(0..24).any(inked) && !(76..100).any(inked));
     }
 }

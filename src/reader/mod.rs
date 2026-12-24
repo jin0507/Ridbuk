@@ -105,6 +105,8 @@ pub enum ReaderEvent {
         ticks: Vec<f64>,
         /// Thông tin sách: (tên mục, giá trị).
         info: Vec<(String, String)>,
+        /// Đánh dấu được đoạn chữ trong sách này.
+        can_mark: bool,
     },
     Relocated {
         location: Location,
@@ -127,6 +129,8 @@ pub trait Reader {
     fn go_to(&self, to: &Location);
     fn go_to_fraction(&self, fraction: f64);
     fn apply(&self, a: &Appearance);
+    /// In sách. Chỉ PDF làm được.
+    fn print(&self, _parent: &gtk4::Window) {}
     /// Thay toàn bộ những đoạn đang được vẽ.
     fn set_highlights(&self, items: &[Highlight]);
     fn clear_selection(&self);

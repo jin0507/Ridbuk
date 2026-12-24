@@ -99,31 +99,40 @@ const search = async query => {
     const id = ++searching
     // Kết quả không bắt đầu hay kết thúc bằng khoảng trắng nối đoạn.
     const needle = query.trim()
-    if (!query.trim() || !view?.book) return
+    // Luôn báo xong, để ô tìm không kẹt ở "Đang tìm…".
+    const done = () => send({ type: 'search', query, hits: [], done: true })
+    if (!needle) return
+    if (!view?.book) return done()
     let count = 0
     for (const [index, section] of view.book.sections.entries()) {
         if (!section.createDocument) continue
-        const doc = await section.createDocument()
-        if (id !== searching) return
-        if (!doc.body) continue
-        const { all, at } = textOf(doc)
-        const hits = findMatches(all, needle).slice(0, MAX_HITS - count).map(([from, to]) => {
-            const range = doc.createRange()
-            range.setStart(...at(from))
-            // Điểm cuối nằm sau ký tự cuối, cùng nút với ký tự đó.
-            const [node, offset] = at(to - 1)
-            range.setEnd(node, offset + 1)
-            return {
-                cfi: view.getCFI(index, range),
-                excerpt: all.slice(Math.max(0, from - 30), to + 30).replace(/\s+/g, ' '),
-                label: view.getProgressOf(index, range).tocItem?.label?.trim() ?? '',
-            }
-        })
+        let hits = []
+        // Một chương hỏng thì bỏ qua chương đó, vẫn tìm tiếp.
+        try {
+            const doc = await section.createDocument()
+            if (id !== searching) return
+            if (!doc.body) continue
+            const { all, at } = textOf(doc)
+            hits = findMatches(all, needle).slice(0, MAX_HITS - count).map(([from, to]) => {
+                const range = doc.createRange()
+                range.setStart(...at(from))
+                // Điểm cuối nằm sau ký tự cuối, cùng nút với ký tự đó.
+                const [node, offset] = at(to - 1)
+                range.setEnd(node, offset + 1)
+                return {
+                    cfi: view.getCFI(index, range),
+                    excerpt: all.slice(Math.max(0, from - 30), to + 30).replace(/\s+/g, ' '),
+                    label: view.getProgressOf(index, range).tocItem?.label?.trim() ?? '',
+                }
+            })
+        } catch (error) {
+            console.error(error)
+        }
         count += hits.length
         if (hits.length) send({ type: 'search', query, hits, done: false })
         if (count >= MAX_HITS) break
     }
-    send({ type: 'search', query, hits: [], done: true })
+    done()
 }
 
 const applyOptions = () => {
@@ -215,6 +224,8 @@ const open = async args => {
         cover: cover ? await base64(cover) : null,
         toc: toc(view.book.toc),
         ticks: view.getSectionFractions(),
+        // Sách bố cục cố định không có lớp vẽ, đánh dấu sẽ không hiện.
+        fixed: view.isFixedLayout,
         info: [
             ['Nhà xuất bản', text(metadata?.publisher)],
             ['Ngôn ngữ', text(metadata?.language)],

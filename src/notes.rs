@@ -98,7 +98,11 @@ pub struct Notes {
 
 impl Notes {
     pub fn add(&mut self, anchor: Anchor, text: &str, mark: Mark, label: &str, now: u64) -> u64 {
-        let id = self.items.iter().map(|h| h.id).max().map_or(1, |m| m.saturating_add(1));
+        // Đánh dấu lại đúng đoạn cũ thì dùng lại, khỏi có hai thẻ giống nhau.
+        if let Some(old) = self.items.iter().find(|h| h.anchor == anchor) {
+            return old.id;
+        }
+        let id = self.next_id();
         self.items.push(Highlight {
             id,
             anchor,
@@ -109,6 +113,22 @@ impl Notes {
             created_at: now,
         });
         id
+    }
+
+    fn next_id(&self) -> u64 {
+        self.items.iter().map(|h| h.id).max().map_or(1, |m| m.saturating_add(1))
+    }
+
+    /// Gộp các đoạn nhập vào, bỏ đoạn đã có. Trả số đoạn vừa thêm.
+    pub fn merge(&mut self, items: Vec<Highlight>) -> usize {
+        let before = self.items.len();
+        for mut item in items {
+            if self.items.iter().all(|h| h.anchor != item.anchor) {
+                item.id = self.next_id();
+                self.items.push(item);
+            }
+        }
+        self.items.len() - before
     }
 
     fn get_mut(&mut self, id: u64) -> Option<&mut Highlight> {
@@ -150,6 +170,54 @@ impl Notes {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct Export {
+    book: String,
+    items: Vec<Highlight>,
+}
+
+/// Bản xuất để nhập lại được.
+pub fn export_json(book: &str, notes: &Notes) -> String {
+    let export = Export { book: book.to_string(), items: notes.items.clone() };
+    serde_json::to_string_pretty(&export).unwrap_or_default()
+}
+
+/// Mã sách và các đoạn trong một bản xuất; `None` nếu không phải bản xuất.
+pub fn parse_export(json: &str) -> Option<(String, Vec<Highlight>)> {
+    let export: Export = serde_json::from_str(json).ok()?;
+    Some((export.book, export.items))
+}
+
+/// Bản xuất để đọc, theo thứ tự trong sách.
+pub fn to_markdown(title: &str, author: Option<&str>, notes: &Notes) -> String {
+    let mut out = format!("# {title}\n");
+    if let Some(author) = author {
+        out += &format!("\n{author}\n");
+    }
+    let mut label = None;
+    for item in notes.filter("") {
+        if label != Some(&item.label) {
+            out += &format!("\n## {}\n", item.label);
+            label = Some(&item.label);
+        }
+        let quote: Vec<String> = item.text.lines().map(|line| format!("> {line}")).collect();
+        out += &format!("\n{}\n", quote.join("\n"));
+        if let Some(note) = &item.note {
+            out += &format!("\n{note}\n");
+        }
+    }
+    out
+}
+
+/// Đoạn trích kèm nguồn, để dán vào chỗ khác.
+pub fn citation(text: &str, author: Option<&str>, title: &str, label: &str) -> String {
+    let source: Vec<&str> = [author.unwrap_or(""), title, label]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    format!("“{text}” — {}", source.join(", "))
+}
+
 /// Mã nhận dạng theo nội dung file, để ghi chú đi theo sách khi đổi tên hay chuyển chỗ.
 pub fn book_id(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
@@ -173,7 +241,9 @@ mod tests {
     use tempfile::tempdir;
 
     fn add(n: &mut Notes, text: &str) -> u64 {
-        n.add(Anchor::Epub("epubcfi(/6/2!/4)".into()), text, Mark::default(), "Chương 1", 1)
+        // Mỗi lần một chỗ khác nhau.
+        let cfi = format!("epubcfi(/6/2!/4/{})", 2 * (n.items.len() + 1) + usize::from(text == "c") * 100);
+        n.add(Anchor::Epub(cfi), text, Mark::default(), "Chương 1", 1)
     }
 
     #[test]
@@ -260,5 +330,47 @@ mod tests {
         fs::write(d.path().join("d/notes/abc.json"), "{oops").unwrap();
         assert_eq!(store.load_notes("abc"), Notes::default());
         assert!(d.path().join("d/notes/abc.json.bak").exists());
+    }
+
+    #[test]
+    fn marking_the_same_passage_again_reuses_it() {
+        let mut n = Notes::default();
+        let a = n_at(&mut n, "epubcfi(/6/2!/4)", "a");
+        assert_eq!(n_at(&mut n, "epubcfi(/6/2!/4)", "a"), a);
+        assert_eq!(n.items.len(), 1);
+    }
+
+    #[test]
+    fn export_then_import_merges_without_duplicates() {
+        let mut from = Notes::default();
+        let a = n_at(&mut from, "epubcfi(/6/2!/4)", "một");
+        from.set_note(a, "ghi");
+        n_at(&mut from, "epubcfi(/6/4!/4)", "hai");
+        let (book, items) = parse_export(&export_json("abc", &from)).unwrap();
+        assert_eq!(book, "abc");
+        let mut into = Notes::default();
+        n_at(&mut into, "epubcfi(/6/4!/4)", "hai");
+        assert_eq!(into.merge(items), 1);
+        assert_eq!(into.items.len(), 2);
+        assert!(into.items.iter().any(|h| h.note.as_deref() == Some("ghi")));
+        assert!(into.items[0].id != into.items[1].id);
+        assert!(parse_export("rác").is_none() && parse_export("{}").is_none());
+    }
+
+    fn n_at(n: &mut Notes, cfi: &str, text: &str) -> u64 {
+        n.add(Anchor::Epub(cfi.into()), text, Mark::default(), "Chương 1", 1)
+    }
+
+    #[test]
+    fn markdown_and_citation_read_well() {
+        let mut n = Notes::default();
+        let a = n_at(&mut n, "epubcfi(/6/2!/4)", "dòng một\ndòng hai");
+        n.set_note(a, "nghĩ thêm");
+        assert_eq!(
+            to_markdown("Sách", Some("An"), &n),
+            "# Sách\n\nAn\n\n## Chương 1\n\n> dòng một\n> dòng hai\n\nnghĩ thêm\n"
+        );
+        assert_eq!(citation("câu", Some("An"), "Sách", "Trang 3"), "“câu” — An, Sách, Trang 3");
+        assert_eq!(citation("câu", None, "Sách", ""), "“câu” — Sách");
     }
 }

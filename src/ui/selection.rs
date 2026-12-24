@@ -15,6 +15,8 @@ pub enum MarkAction {
     /// Đánh dấu đoạn đang bôi đen.
     Create,
     Copy(String),
+    /// Chép kèm nguồn; `label` rỗng thì dùng chỗ đang đọc.
+    Cite { text: String, label: Option<String> },
     SetMark(u64, Mark),
     SetNote(u64, String),
     Delete(u64),
@@ -82,6 +84,8 @@ pub struct MarkUi {
     on: OnAction,
     /// Đang thay bảng này bằng bảng khác: không báo "đã đóng".
     replacing: Rc<Cell<bool>>,
+    /// Chữ đang bôi đen.
+    quoted: Rc<RefCell<String>>,
 }
 
 impl MarkUi {
@@ -91,6 +95,7 @@ impl MarkUi {
             open: RefCell::default(),
             on: Rc::new(on),
             replacing: Rc::default(),
+            quoted: Rc::default(),
         }
     }
 
@@ -142,6 +147,7 @@ impl MarkUi {
     pub fn selection(&self, at: ScreenRect, text: &str, can_mark: bool) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         row.add_css_class("linked");
+        self.quoted.replace(text.to_string());
         let copy = icon_button("edit-copy-symbolic", "Chép");
         let (on, text) = (self.on.clone(), text.to_string());
         copy.connect_clicked(move |button| {
@@ -151,6 +157,17 @@ impl MarkUi {
             }
         });
         row.append(&copy);
+        let cite = gtk::Button::with_label("Trích dẫn");
+        cite.add_css_class("flat");
+        cite.set_tooltip_text(Some("Chép kèm tên sách và chỗ trích"));
+        let (on, quoted) = (self.on.clone(), self.quoted.clone());
+        cite.connect_clicked(move |button| {
+            on(MarkAction::Cite { text: quoted.borrow().clone(), label: None });
+            if let Some(popover) = button.ancestor(gtk::Popover::static_type()) {
+                popover.set_visible(false);
+            }
+        });
+        row.append(&cite);
         if can_mark {
             let mark = icon_button("document-edit-symbolic", "Đánh dấu và ghi chú");
             let on = self.on.clone();
@@ -217,7 +234,20 @@ impl MarkUi {
 
         let copy = gtk::Button::with_label("Sao chép đoạn này");
         copy.add_css_class("flat");
-        let more_menu = gtk::Popover::builder().child(&copy).build();
+        let cite = gtk::Button::with_label("Chép kèm trích dẫn");
+        cite.add_css_class("flat");
+        let items = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        items.append(&copy);
+        items.append(&cite);
+        let more_menu = gtk::Popover::builder().child(&items).build();
+        let (on, text, label, menu) =
+            (self.on.clone(), item.text.clone(), item.label.clone(), more_menu.downgrade());
+        cite.connect_clicked(move |_| {
+            on(MarkAction::Cite { text: text.clone(), label: Some(label.clone()) });
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+        });
         let (on, text, menu) = (self.on.clone(), item.text.clone(), more_menu.downgrade());
         copy.connect_clicked(move |_| {
             on(MarkAction::Copy(text.clone()));

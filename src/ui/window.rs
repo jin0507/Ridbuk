@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::nav::{History, bars_visible};
-use crate::notes::{Anchor, Notes, book_id};
+use crate::notes::{Anchor, Notes, book_id, citation, export_json, parse_export, to_markdown};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -16,12 +16,12 @@ use libadwaita as adw;
 use crate::reader::epub::EpubReader;
 use crate::reader::pdf::PdfReader;
 use crate::reader::{Format, Location, OpenError, Reader, ReaderEvent, ScreenRect, inspect};
-use crate::store::{Library, NoteKeeper, Settings, Store};
+use crate::store::{Damaged, Library, NoteKeeper, Settings, Store};
 use crate::theme::{Appearance, palette};
 use crate::ui::appearance::{AppearancePanel, theme_css};
 use crate::ui::library::LibraryView;
 use crate::ui::selection::{MarkAction, MarkUi};
-use crate::ui::sidebar::Sidebar;
+use crate::ui::sidebar::{Sidebar, Transfer};
 
 struct Current {
     path: PathBuf,
@@ -37,6 +37,9 @@ struct Current {
     history: History,
     /// Thông tin để hiện trong hộp "Thông tin sách".
     info: Vec<(String, String)>,
+    /// Sách này đánh dấu được (EPUB bố cục cố định thì không).
+    can_mark: bool,
+    format: Format,
 }
 
 struct Inner {
@@ -134,6 +137,14 @@ impl ReaderWindow {
         let shelf = LibraryView::new(
             call(|w, path| w.open_from_library(&path)),
             call(|w, path| w.remove_book(&path)),
+            {
+                let back = back.clone();
+                move || {
+                    if let Some(inner) = back.get().and_then(std::rc::Weak::upgrade) {
+                        inner.fill_shelf();
+                    }
+                }
+            },
         );
         let go = back.clone();
         let delete = back.clone();
@@ -144,6 +155,7 @@ impl ReaderWindow {
             move |to| {
                 if let Some(inner) = go.get().and_then(std::rc::Weak::upgrade) {
                     inner.leave_place();
+                    inner.split.set_show_sidebar(false);
                     if let Some(reader) = inner.reader() {
                         reader.go_to(&to);
                     }
@@ -168,6 +180,7 @@ impl ReaderWindow {
             move |anchor| {
                 if let Some(inner) = hit.get().and_then(std::rc::Weak::upgrade) {
                     inner.leave_place();
+                    inner.split.set_show_sidebar(false);
                     if let Some(reader) = inner.reader() {
                         reader.show_hit(&anchor);
                     }
@@ -372,6 +385,29 @@ impl ReaderWindow {
         });
         inner.window.add_controller(motion);
 
+        // Màn hình cảm ứng không có con trỏ để rê: chạm giữa trang để hiện hoặc ẩn thanh.
+        let tap = gtk::GestureClick::new();
+        tap.set_touch_only(true);
+        tap.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(inner);
+        tap.connect_released(move |_, _, _, y| {
+            let Some(inner) = weak.upgrade() else { return };
+            if y < 60.0 || y > f64::from(inner.window.height()) - 60.0 {
+                return;
+            }
+            let hidden = !inner.toolbar.reveals_bottom_bars();
+            inner.pointer_y.set(hidden.then_some(0.0));
+            inner.update_bars();
+        });
+        inner.window.add_controller(tap);
+
+        let weak = Rc::downgrade(inner);
+        inner.sidebar.connect_transfer(move |what| {
+            if let Some(inner) = weak.upgrade() {
+                inner.transfer(what);
+            }
+        });
+
         let weak = Rc::downgrade(inner);
         prev.connect_clicked(move |_| {
             if let Some(reader) = weak.upgrade().and_then(|i| i.reader()) {
@@ -419,6 +455,30 @@ impl ReaderWindow {
             {
                 inner.start_search();
                 return glib::Propagation::Stop;
+            }
+            if state.contains(gdk::ModifierType::CONTROL_MASK)
+                && inner.window.visible_dialog().is_none()
+            {
+                let step = match key {
+                    gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => Some(1),
+                    gdk::Key::minus | gdk::Key::KP_Subtract => Some(-1),
+                    gdk::Key::_0 | gdk::Key::KP_0 => Some(0),
+                    _ => None,
+                };
+                if let Some(step) = step
+                    && inner.reader().is_some()
+                {
+                    inner.zoom(step);
+                    return glib::Propagation::Stop;
+                }
+                if key == gdk::Key::p && inner.reader().is_some() {
+                    inner.print();
+                    return glib::Propagation::Stop;
+                }
+                if key == gdk::Key::f && inner.reader().is_none() {
+                    inner.shelf.focus_search();
+                    return glib::Propagation::Stop;
+                }
             }
             // Đang gõ trong một ô chữ thì phím mũi tên thuộc về ô đó.
             let typing = gtk::prelude::GtkWindowExt::focus(&inner.window)
@@ -583,13 +643,7 @@ impl ReaderWindow {
         inner.title.set_title(&name);
         inner.title.set_subtitle("");
         reader.open(path, start, password);
-        let weak = Rc::downgrade(inner);
-        let panel = AppearancePanel::new(inner.settings.clone(), format, move |a| {
-            if let Some(inner) = weak.upgrade() {
-                inner.appearance_changed(a);
-            }
-        });
-        inner.appearance_button.set_popover(Some(&panel));
+        inner.install_panel(format);
         inner.appearance_button.set_visible(true);
         inner.current.replace(Some(Current {
             path: path.to_path_buf(),
@@ -600,6 +654,8 @@ impl ReaderWindow {
             selected: None,
             history: History::default(),
             info: Vec::new(),
+            can_mark: true,
+            format,
         }));
         inner.load_notes(path, session);
         // Cho người đọc thấy thanh công cụ một lúc rồi mới ẩn.
@@ -620,7 +676,7 @@ impl ReaderWindow {
     fn on_event(&self, book: &Path, format: Format, event: ReaderEvent) {
         let inner = &self.inner;
         match event {
-            ReaderEvent::Ready { title, author, cover_png, toc, ticks, info } => {
+            ReaderEvent::Ready { title, author, cover_png, toc, ticks, info, can_mark } => {
                 // Quá nhiều vạch thì thanh tiến độ thành một dải đặc.
                 if ticks.len() <= 100 {
                     for tick in ticks {
@@ -629,6 +685,7 @@ impl ReaderWindow {
                 }
                 if let Some(current) = inner.current.borrow_mut().as_mut() {
                     current.info = info;
+                    current.can_mark = can_mark;
                 }
                 inner.sidebar.set_contents(&toc);
                 let now = SystemTime::now()
@@ -662,7 +719,7 @@ impl ReaderWindow {
                     let mut current = inner.current.borrow_mut();
                     let Some(current) = current.as_mut() else { return };
                     current.selected = Some((anchor, text.clone(), at));
-                    current.notes.is_some()
+                    current.can_mark && current.notes.is_some()
                 };
                 inner.marks_ui.selection(at, &text, can_mark);
             }
@@ -735,10 +792,14 @@ impl Inner {
         self.title.set_subtitle("");
         self.detail.set_label("");
         self.update_bars();
+        self.fill_shelf();
+        self.stack.set_visible_child_name("library");
+    }
+
+    fn fill_shelf(&self) {
         let library = self.library.borrow();
         self.shelf
-            .show(&library.recent(), |name| self.store.cover_path(name));
-        self.stack.set_visible_child_name("library");
+            .show(&library.search(&self.shelf.query()), |name| self.store.cover_path(name));
     }
 
     fn toggle_bookmark(&self, location: &Location, label: &str) {
@@ -808,6 +869,119 @@ impl Inner {
         }
     }
 
+    /// Tên sách, tác giả và chỗ đang đọc.
+    fn book_source(&self) -> Option<(String, Option<String>, String)> {
+        let current = self.current.borrow();
+        let current = current.as_ref()?;
+        let library = self.library.borrow();
+        let book = library.find(&current.path)?;
+        let here = match (&current.at, &current.chapter) {
+            (Some((Location::Pdf(page), _)), _) => format!("Trang {}", page + 1),
+            (_, Some(chapter)) => chapter.clone(),
+            _ => String::new(),
+        };
+        Some((book.title.clone(), book.author.clone(), here))
+    }
+
+    /// Ctrl +, -, 0.
+    fn zoom(self: &Rc<Self>, step: i8) {
+        let Some(format) = self.current.borrow().as_ref().map(|c| c.format) else { return };
+        let next = self.settings.borrow().appearance.zoomed(format == Format::Pdf, step);
+        self.settings.borrow_mut().appearance = next.clone();
+        // Dựng lại bảng "Aa" để các nút trong đó khớp giá trị mới.
+        self.install_panel(format);
+        self.appearance_changed(&next);
+    }
+
+    fn install_panel(self: &Rc<Self>, format: Format) {
+        let weak = Rc::downgrade(self);
+        let panel = AppearancePanel::new(self.settings.clone(), format, move |a| {
+            if let Some(inner) = weak.upgrade() {
+                inner.appearance_changed(a);
+            }
+        });
+        self.appearance_button.set_popover(Some(&panel));
+    }
+
+    fn print(&self) {
+        if let Some(reader) = self.reader() {
+            reader.print(self.window.upcast_ref());
+        }
+    }
+
+    fn transfer(self: &Rc<Self>, what: Transfer) {
+        if matches!(what, Transfer::Import) {
+            return self.import_notes();
+        }
+        // Ghi phần đang gõ dở trước khi xuất.
+        self.flush_notes();
+        let Some((title, author, _)) = self.book_source() else { return };
+        let Some((id, notes)) = self.current.borrow().as_ref().and_then(|c| c.notes.clone()) else {
+            return;
+        };
+        let (suffix, content) = match what {
+            Transfer::Markdown => ("md", to_markdown(&title, author.as_deref(), &notes)),
+            _ => ("json", export_json(&id, &notes)),
+        };
+        let safe = title.replace(['/', '\0'], "-");
+        let dialog = gtk::FileDialog::builder()
+            .title("Xuất ghi chú")
+            .initial_name(format!("{safe} - ghi chú.{suffix}"))
+            .build();
+        let weak = Rc::downgrade(self);
+        dialog.save(Some(&self.window), gio::Cancellable::NONE, move |result| {
+            let Some(path) = result.ok().and_then(|file| file.path()) else { return };
+            if let Err(e) = std::fs::write(&path, content)
+                && let Some(inner) = weak.upgrade()
+            {
+                inner.alert("Không xuất được ghi chú", &e.to_string());
+            }
+        });
+    }
+
+    fn import_notes(self: &Rc<Self>) {
+        let dialog = gtk::FileDialog::builder().title("Nhập ghi chú").build();
+        let weak = Rc::downgrade(self);
+        let session = self.session.get();
+        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |result| {
+            let Some(path) = result.ok().and_then(|file| file.path()) else { return };
+            let Some(inner) = weak.upgrade().filter(|i| i.session.get() == session) else { return };
+            // Giới hạn cỡ file, để chọn nhầm file lớn không làm treo app.
+            let text = std::fs::metadata(&path)
+                .ok()
+                .filter(|file| file.len() <= 10 << 20)
+                .and_then(|_| std::fs::read_to_string(&path).ok());
+            let Some((book, items)) = text.as_deref().and_then(parse_export) else {
+                return inner.alert("Không nhập được", "File này không phải bản xuất ghi chú của Readbok.");
+            };
+            let ours = inner.current.borrow().as_ref().and_then(|c| c.notes.as_ref()).map(|(id, _)| id.clone());
+            let Some(ours) = ours else { return };
+            if ours == book {
+                return inner.add_imported(items);
+            }
+            let dialog = adw::AlertDialog::new(
+                Some("Ghi chú của sách khác"),
+                Some("File ghi chú này được xuất từ một file sách khác. Vị trí đánh dấu có thể sai."),
+            );
+            dialog.add_responses(&[("cancel", "Hủy"), ("import", "Vẫn nhập")]);
+            dialog.set_close_response("cancel");
+            let weak = Rc::downgrade(&inner);
+            dialog.connect_response(Some("import"), move |_, _| {
+                if let Some(inner) = weak.upgrade().filter(|i| i.session.get() == session) {
+                    inner.add_imported(items.clone());
+                }
+            });
+            dialog.present(Some(&inner.window));
+        });
+    }
+
+    fn add_imported(&self, items: Vec<crate::notes::Highlight>) {
+        let Some(added) = self.edit_notes(|notes| notes.merge(items)) else { return };
+        self.show_notes(true);
+        self.save_notes_now();
+        self.alert("Nhập ghi chú", &format!("Đã thêm {added} đoạn."));
+    }
+
     fn start_search(&self) {
         self.split.set_show_sidebar(true);
         self.sidebar.focus_search();
@@ -837,7 +1011,18 @@ impl Inner {
             .map(|(name, value)| format!("{name}: {value}"))
             .collect::<Vec<_>>()
             .join("\n");
-        self.alert("Thông tin sách", &body);
+        let dialog = adw::AlertDialog::new(Some("Thông tin sách"), Some(&body));
+        dialog.add_response("ok", "Đóng");
+        if self.current.borrow().as_ref().is_some_and(|c| c.format == Format::Pdf) {
+            dialog.add_response("print", "In…");
+        }
+        let weak = self.this.borrow().clone();
+        dialog.connect_response(Some("print"), move |_, _| {
+            let Some(inner) = weak.as_ref().and_then(std::rc::Weak::upgrade) else { return };
+            // Đợi hộp này đóng rồi mới mở hộp in.
+            glib::idle_add_local_once(move || inner.print());
+        });
+        dialog.present(Some(&self.window));
     }
 
     /// Ẩn hoặc hiện thanh trên và dưới.
@@ -872,11 +1057,26 @@ impl Inner {
             };
             match id {
                 Ok(Ok(id)) => {
-                    let notes = inner.note_keeper.borrow().load(&inner.store, &id);
+                    let loaded = inner.note_keeper.borrow().load(&inner.store, &id);
+                    let (notes, warning) = match loaded {
+                        Ok(notes) => (Some(notes), None),
+                        Err(Damaged { backup: Some(backup) }) => (
+                            Some(Notes::default()),
+                            Some(format!("File ghi chú bị hỏng. Bản gốc được giữ ở:\n{}", backup.display())),
+                        ),
+                        // Không cất được bản gốc thì không cho ghi chú, kẻo đè mất.
+                        Err(Damaged { backup: None }) => (
+                            None,
+                            Some("Không đọc được file ghi chú của sách này. Tạm thời không ghi chú được, để file cũ không bị ghi đè.".to_string()),
+                        ),
+                    };
                     if let Some(current) = inner.current.borrow_mut().as_mut() {
-                        current.notes = Some((id, notes));
+                        current.notes = notes.map(|notes| (id, notes));
                     }
                     inner.show_notes(true);
+                    if let Some(warning) = warning {
+                        inner.alert("Ghi chú", &warning);
+                    }
                 }
                 _ => eprintln!("Không đọc được file để nạp ghi chú"),
             }
@@ -935,6 +1135,12 @@ impl Inner {
                 }
             }
             MarkAction::Copy(text) => self.window.clipboard().set_text(&text),
+            MarkAction::Cite { text, label } => {
+                let Some((title, author, here)) = self.book_source() else { return };
+                let label = label.unwrap_or(here);
+                let quote = citation(&text, author.as_deref(), &title, &label);
+                self.window.clipboard().set_text(&quote);
+            }
             MarkAction::SetMark(id, mark) => {
                 self.edit_notes(|n| n.set_mark(id, mark));
                 self.settings.borrow_mut().last_mark = mark;

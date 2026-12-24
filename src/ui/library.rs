@@ -15,6 +15,7 @@ type OnBook = Rc<dyn Fn(PathBuf)>;
 pub struct LibraryView {
     root: gtk::Stack,
     grid: gtk::FlowBox,
+    search: gtk::SearchEntry,
     on_open: OnBook,
     on_remove: OnBook,
 }
@@ -23,6 +24,7 @@ impl LibraryView {
     pub fn new(
         on_open: impl Fn(PathBuf) + 'static,
         on_remove: impl Fn(PathBuf) + 'static,
+        on_search: impl Fn() + 'static,
     ) -> LibraryView {
         let empty = adw::StatusPage::builder()
             .icon_name("accessories-dictionary-symbolic")
@@ -43,12 +45,28 @@ impl LibraryView {
             .max_children_per_line(12)
             .build();
         let scroll = gtk::ScrolledWindow::builder().child(&grid).vexpand(true).hexpand(true).build();
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text("Tìm theo tên sách hoặc tác giả…")
+            .halign(gtk::Align::Center)
+            .width_request(360)
+            .margin_top(12)
+            .build();
+        search.connect_search_changed(move |_| on_search());
+        search.connect_stop_search(|entry| entry.set_text(""));
+        let none = adw::StatusPage::builder().title("Không tìm thấy").vexpand(true).build();
+        let results = gtk::Stack::new();
+        results.add_named(&scroll, Some("grid"));
+        results.add_named(&none, Some("none"));
+        let shelf = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        shelf.append(&search);
+        shelf.append(&results);
         let root = gtk::Stack::new();
         root.add_named(&empty, Some("empty"));
-        root.add_named(&scroll, Some("books"));
+        root.add_named(&shelf, Some("books"));
         LibraryView {
             root,
             grid,
+            search,
             on_open: Rc::new(on_open),
             on_remove: Rc::new(on_remove),
         }
@@ -56,6 +74,14 @@ impl LibraryView {
 
     pub fn widget(&self) -> &gtk::Stack {
         &self.root
+    }
+
+    pub fn query(&self) -> String {
+        self.search.text().to_string()
+    }
+
+    pub fn focus_search(&self) {
+        self.search.grab_focus();
     }
 
     /// Vẽ lại lưới theo thứ tự đã cho.
@@ -67,8 +93,11 @@ impl LibraryView {
             let cover = book.cover.as_deref().map(&cover_path);
             self.grid.append(&self.card(book, cover.as_deref()));
         }
-        self.root
-            .set_visible_child_name(if books.is_empty() { "empty" } else { "books" });
+        let nothing = books.is_empty() && self.query().trim().is_empty();
+        self.root.set_visible_child_name(if nothing { "empty" } else { "books" });
+        if let Some(results) = self.grid.ancestor(gtk::Stack::static_type()).and_downcast::<gtk::Stack>() {
+            results.set_visible_child_name(if books.is_empty() { "none" } else { "grid" });
+        }
     }
 
     fn card(&self, book: &BookEntry, cover: Option<&Path>) -> gtk::FlowBoxChild {

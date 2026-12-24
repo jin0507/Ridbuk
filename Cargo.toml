@@ -4,9 +4,17 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+async-channel = "2.5.0"
+base64 = "0.23.1"
+cairo-rs = { version = "0.22", features = ["pdf", "png", "v1_16"] }
+gtk4 = { version = "0.11", features = ["v4_14"] }
+include_dir = "0.7.4"
+libadwaita = { version = "0.9", features = ["v1_6"] }
 md-5 = "0.11.0"
+poppler-rs = "0.26"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+webkit6 = "0.6"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

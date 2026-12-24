@@ -1,5 +1,7 @@
 //! Phần chung của các trình đọc.
 
+pub mod pdf_core;
+
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;

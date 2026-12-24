@@ -1,0 +1,319 @@
+//! Mở và dựng trang PDF bằng Poppler. Không phụ thuộc widget nào.
+
+use std::ffi::CStr;
+use std::path::Path;
+
+use gtk4::glib::{self, translate::ToGlibPtr};
+use poppler::ffi;
+
+use crate::reader::{Location, OpenError, TocEntry};
+use crate::theme::{Palette, PdfZoom, recolor_argb32};
+
+/// Cạnh lớn nhất của ảnh trang, để trang khổng lồ không ngốn hết bộ nhớ.
+const MAX_SIDE: f64 = 8192.0;
+
+/// Pixel cairo ARGB32 (byte theo thứ tự B, G, R, A).
+pub struct PageImage {
+    pub width: i32,
+    pub height: i32,
+    pub stride: i32,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PdfError {
+    NeedPassword,
+    Open(OpenError),
+}
+
+#[derive(Debug)]
+pub struct PdfDoc {
+    doc: poppler::Document,
+}
+
+impl PdfDoc {
+    pub fn open(path: &Path, password: Option<&str>) -> Result<PdfDoc, PdfError> {
+        let damaged = |why: String| PdfError::Open(OpenError::Damaged(why));
+        let absolute = std::path::absolute(path).map_err(|e| damaged(e.to_string()))?;
+        if !absolute.exists() {
+            return Err(PdfError::Open(OpenError::NotFound));
+        }
+        let uri = glib::filename_to_uri(&absolute, None).map_err(|e| damaged(e.to_string()))?;
+        match poppler::Document::from_file(&uri, password) {
+            Ok(doc) if doc.n_pages() > 0 => Ok(PdfDoc { doc }),
+            Ok(_) => Err(damaged("không có trang nào".into())),
+            Err(e) if e.matches(poppler::Error::Encrypted) => Err(match password {
+                None => PdfError::NeedPassword,
+                Some(_) => PdfError::Open(OpenError::WrongPassword),
+            }),
+            Err(e) => Err(damaged(e.to_string())),
+        }
+    }
+
+    pub fn pages(&self) -> u32 {
+        u32::try_from(self.doc.n_pages()).unwrap_or(0)
+    }
+
+    pub fn title(&self) -> Option<String> {
+        self.doc.title().map(String::from).filter(|t| !t.trim().is_empty())
+    }
+
+    pub fn author(&self) -> Option<String> {
+        self.doc.author().map(String::from).filter(|a| !a.trim().is_empty())
+    }
+
+    pub fn toc(&self) -> Vec<TocEntry> {
+        // SAFETY: con trỏ document còn sống suốt lời gọi. Hàm trả NULL khi sách không
+        // có mục lục, điều mà `poppler::IndexIter::new` của binding không xử lý được.
+        unsafe {
+            let iter = ffi::poppler_index_iter_new(self.doc.to_glib_none().0);
+            self.walk(iter, 0)
+        }
+    }
+
+    /// Duyệt một tầng mục lục rồi giải phóng `iter`.
+    unsafe fn walk(&self, iter: *mut ffi::PopplerIndexIter, depth: u32) -> Vec<TocEntry> {
+        let mut entries = Vec::new();
+        if iter.is_null() {
+            return entries;
+        }
+        // SAFETY: `iter` khác NULL và do chính hàm này sở hữu; mọi action và iter con
+        // lấy ra đều được giải phóng đúng một lần.
+        unsafe {
+            loop {
+                let action = ffi::poppler_index_iter_get_action(iter);
+                if !action.is_null() {
+                    let title = (*action).any.title;
+                    let label = if title.is_null() {
+                        String::new()
+                    } else {
+                        CStr::from_ptr(title).to_string_lossy().into_owned()
+                    };
+                    let page = self.action_page(&*action);
+                    ffi::poppler_action_free(action);
+                    let child = ffi::poppler_index_iter_get_child(iter);
+                    // Giới hạn độ sâu để file cố ý lồng nhau không làm tràn stack.
+                    let children = if depth < 32 {
+                        self.walk(child, depth + 1)
+                    } else {
+                        if !child.is_null() {
+                            ffi::poppler_index_iter_free(child);
+                        }
+                        Vec::new()
+                    };
+                    if let Some(page) = page {
+                        entries.push(TocEntry { label, target: Location::Pdf(page), children });
+                    } else {
+                        entries.extend(children);
+                    }
+                }
+                if ffi::poppler_index_iter_next(iter) == 0 {
+                    break;
+                }
+            }
+            ffi::poppler_index_iter_free(iter);
+        }
+        entries
+    }
+
+    /// Trang (tính từ 0) mà một mục lục trỏ tới.
+    unsafe fn action_page(&self, action: &ffi::PopplerAction) -> Option<u32> {
+        // SAFETY: chỉ đọc nhánh `goto_dest` khi `type_` nói đúng là GOTO_DEST.
+        unsafe {
+            if action.type_ != ffi::POPPLER_ACTION_GOTO_DEST || action.goto_dest.dest.is_null() {
+                return None;
+            }
+            let dest = action.goto_dest.dest;
+            let number = if (*dest).type_ == ffi::POPPLER_DEST_NAMED {
+                let name = (*dest).named_dest;
+                if name.is_null() {
+                    return None;
+                }
+                let found = ffi::poppler_document_find_dest(self.doc.to_glib_none().0, name);
+                if found.is_null() {
+                    return None;
+                }
+                let number = (*found).page_num;
+                ffi::poppler_dest_free(found);
+                number
+            } else {
+                (*dest).page_num
+            };
+            u32::try_from(number - 1).ok()
+        }
+    }
+
+    pub fn render(
+        &self,
+        page: u32,
+        view_w: i32,
+        view_h: i32,
+        zoom: PdfZoom,
+        recolor: Option<&Palette>,
+    ) -> Result<PageImage, OpenError> {
+        let damaged = |e: &dyn std::fmt::Display| OpenError::Damaged(e.to_string());
+        let page = self
+            .doc
+            .page(clamp_page(page, self.pages()) as i32)
+            .ok_or_else(|| OpenError::Damaged("thiếu trang".into()))?;
+        let (pw, ph) = page.size();
+        if !(pw > 0.0 && ph > 0.0) {
+            return Err(OpenError::Damaged("trang không có kích thước".into()));
+        }
+        let by_width = f64::from(view_w.max(1)) / pw;
+        let scale = match zoom {
+            PdfZoom::FitWidth => by_width,
+            PdfZoom::FitPage => by_width.min(f64::from(view_h.max(1)) / ph),
+        }
+        .min(MAX_SIDE / pw.max(ph));
+        let width = ((pw * scale).round() as i32).max(1);
+        let height = ((ph * scale).round() as i32).max(1);
+
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)
+            .map_err(|e| damaged(&e))?;
+        {
+            let cx = cairo::Context::new(&surface).map_err(|e| damaged(&e))?;
+            cx.set_source_rgb(1.0, 1.0, 1.0);
+            cx.paint().map_err(|e| damaged(&e))?;
+            cx.scale(scale, scale);
+            page.render(&cx);
+            cx.status().map_err(|e| damaged(&e))?;
+        }
+        surface.flush();
+        let stride = surface.stride();
+        let mut data = surface.data().map_err(|e| damaged(&e))?.to_vec();
+        if let Some(palette) = recolor {
+            recolor_argb32(&mut data, palette);
+        }
+        Ok(PageImage { width, height, stride, data })
+    }
+}
+
+pub fn clamp_page(page: u32, pages: u32) -> u32 {
+    page.min(pages.saturating_sub(1))
+}
+
+pub fn page_fraction(page: u32, pages: u32) -> f64 {
+    if pages <= 1 {
+        return 1.0;
+    }
+    f64::from(clamp_page(page, pages)) / f64::from(pages - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Rgb;
+    use std::path::PathBuf;
+    use tempfile::{TempDir, tempdir};
+
+    /// PDF 3 trang 200×400 pt, tùy chọn có mục lục hai cấp.
+    fn sample(outline: bool) -> (TempDir, PathBuf) {
+        let d = tempdir().unwrap();
+        let path = d.path().join("mẫu 1.pdf");
+        let surface = cairo::PdfSurface::new(200.0, 400.0, &path).unwrap();
+        let cx = cairo::Context::new(&surface).unwrap();
+        for _ in 0..3 {
+            cx.show_page().unwrap();
+        }
+        if outline {
+            let part = surface
+                .add_outline(0, "Phần 1", "page=1", cairo::PdfOutline::OPEN)
+                .unwrap();
+            surface
+                .add_outline(part, "Chương 2", "page=2", cairo::PdfOutline::OPEN)
+                .unwrap();
+        }
+        drop(cx);
+        surface.finish();
+        (d, path)
+    }
+
+    fn open(path: &Path) -> PdfDoc {
+        PdfDoc::open(path, None).expect("mở PDF")
+    }
+
+    fn pixel(img: &PageImage) -> [u8; 4] {
+        img.data[..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn opens_and_counts_pages() {
+        let (_d, p) = sample(false);
+        assert_eq!(open(&p).pages(), 3);
+    }
+
+    #[test]
+    fn fit_width_scales_to_view() {
+        let (_d, p) = sample(false);
+        let img = open(&p).render(0, 400, 400, PdfZoom::FitWidth, None).unwrap();
+        assert_eq!((img.width, img.height), (400, 800));
+        assert_eq!(img.data.len(), (img.stride * img.height) as usize);
+    }
+
+    #[test]
+    fn fit_page_stays_inside_view() {
+        let (_d, p) = sample(false);
+        let img = open(&p).render(0, 400, 400, PdfZoom::FitPage, None).unwrap();
+        assert_eq!((img.width, img.height), (200, 400));
+    }
+
+    #[test]
+    fn recolor_tints_white_paper_and_keep_colours_does_not() {
+        let (_d, p) = sample(false);
+        let doc = open(&p);
+        let palette = Palette { bg: Rgb(255, 237, 197), fg: Rgb(26, 26, 26), dark: false };
+        let tinted = doc.render(0, 100, 100, PdfZoom::FitPage, Some(&palette)).unwrap();
+        let plain = doc.render(0, 100, 100, PdfZoom::FitPage, None).unwrap();
+        assert_eq!(pixel(&tinted), [197, 237, 255, 255]);
+        assert_eq!(pixel(&plain), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn huge_view_is_capped() {
+        let (_d, p) = sample(false);
+        let img = open(&p).render(0, 100_000, 100_000, PdfZoom::FitWidth, None).unwrap();
+        assert_eq!((img.width, img.height), (4096, 8192));
+    }
+
+    #[test]
+    fn saved_page_past_end_is_clamped() {
+        assert_eq!(clamp_page(10, 3), 2);
+        assert_eq!(clamp_page(1, 3), 1);
+        assert_eq!(clamp_page(5, 0), 0);
+        assert_eq!(page_fraction(0, 1), 1.0);
+        assert_eq!(page_fraction(1, 3), 0.5);
+    }
+
+    #[test]
+    fn page_past_end_renders_the_last_page() {
+        let (_d, p) = sample(false);
+        assert!(open(&p).render(99, 100, 100, PdfZoom::FitPage, None).is_ok());
+    }
+
+    #[test]
+    fn outline_is_read_as_nested_toc() {
+        let (_d, p) = sample(true);
+        let toc = open(&p).toc();
+        assert_eq!(toc.len(), 1);
+        assert_eq!((toc[0].label.as_str(), &toc[0].target), ("Phần 1", &Location::Pdf(0)));
+        assert_eq!(toc[0].children[0].label, "Chương 2");
+        assert_eq!(toc[0].children[0].target, Location::Pdf(1));
+    }
+
+    #[test]
+    fn missing_outline_is_an_empty_toc() {
+        let (_d, p) = sample(false);
+        assert!(open(&p).toc().is_empty());
+    }
+
+    #[test]
+    fn garbage_is_damaged_and_missing_is_not_found() {
+        let d = tempdir().unwrap();
+        let p = d.path().join("x.pdf");
+        std::fs::write(&p, b"%PDF-1.7 rubbish").unwrap();
+        assert!(matches!(PdfDoc::open(&p, None), Err(PdfError::Open(OpenError::Damaged(_)))));
+        let missing = PdfDoc::open(&d.path().join("no.pdf"), None);
+        assert!(matches!(missing, Err(PdfError::Open(OpenError::NotFound))));
+    }
+}

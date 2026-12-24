@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::notes::{Anchor, Notes, book_id};
+
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
@@ -12,11 +14,12 @@ use libadwaita as adw;
 
 use crate::reader::epub::EpubReader;
 use crate::reader::pdf::PdfReader;
-use crate::reader::{Format, Location, OpenError, Reader, ReaderEvent, inspect};
+use crate::reader::{Format, Location, OpenError, Reader, ReaderEvent, ScreenRect, inspect};
 use crate::store::{Library, Settings, Store};
 use crate::theme::{Appearance, palette};
 use crate::ui::appearance::{AppearancePanel, theme_css};
 use crate::ui::library::LibraryView;
+use crate::ui::selection::{MarkAction, MarkUi};
 use crate::ui::sidebar::Sidebar;
 
 struct Current {
@@ -24,6 +27,12 @@ struct Current {
     reader: Rc<dyn Reader>,
     /// Chỗ đang đọc và nhãn để đặt cho đánh dấu trang.
     at: Option<(Location, String)>,
+    /// Tên chương đang đọc, để đặt cho ghi chú.
+    chapter: Option<String>,
+    /// Mã sách và ghi chú; `None` khi còn đang đọc file.
+    notes: Option<(String, Notes)>,
+    /// Đoạn đang bôi đen và chỗ của nó trên màn hình.
+    selected: Option<(Anchor, String, ScreenRect)>,
 }
 
 struct Inner {
@@ -40,6 +49,8 @@ struct Inner {
     bottom: gtk::Box,
     progress: gtk::Scale,
     percent: gtk::Label,
+    marks_ui: MarkUi,
+    notes_pending: Cell<bool>,
     store: Rc<Store>,
     library: RefCell<Library>,
     settings: Rc<RefCell<Settings>>,
@@ -50,6 +61,8 @@ struct Inner {
     /// Tăng mỗi lần mở sách, để sự kiện của sách cũ bị bỏ qua.
     session: Cell<u64>,
     save_pending: Cell<bool>,
+    /// Tự trỏ tới mình, cho việc chạy nền.
+    this: RefCell<Option<std::rc::Weak<Inner>>>,
 }
 
 #[derive(Clone)]
@@ -100,6 +113,7 @@ impl ReaderWindow {
         );
         let go = back.clone();
         let delete = back.clone();
+        let drop_note = back.clone();
         let sidebar = Sidebar::new(
             move |to| {
                 if let Some(reader) = go.get().and_then(std::rc::Weak::upgrade).and_then(|i| i.reader()) {
@@ -112,15 +126,20 @@ impl ReaderWindow {
                     glib::idle_add_local_once(move || inner.toggle_bookmark(&to, ""));
                 }
             },
+            move |id| {
+                if let Some(inner) = drop_note.get().and_then(std::rc::Weak::upgrade) {
+                    glib::idle_add_local_once(move || inner.mark_action(MarkAction::Delete(id)));
+                }
+            },
         );
 
         let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let split = adw::OverlaySplitView::builder()
             .sidebar(sidebar.widget())
             .content(&holder)
+            .max_sidebar_width(340.0)
             .collapsed(true)
             .show_sidebar(false)
-            .max_sidebar_width(320.0)
             .build();
         let stack = gtk::Stack::new();
         stack.add_named(shelf.widget(), Some("library"));
@@ -168,6 +187,13 @@ impl ReaderWindow {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
 
+        let actions = back.clone();
+        let marks_ui = MarkUi::new(&holder, move |action| {
+            if let Some(inner) = actions.get().and_then(std::rc::Weak::upgrade) {
+                inner.mark_action(action);
+            }
+        });
+
         let library = store.load_library();
         let settings = store.load_settings();
         let inner = Rc::new(Inner {
@@ -184,6 +210,8 @@ impl ReaderWindow {
             bottom,
             progress,
             percent,
+            marks_ui,
+            notes_pending: Cell::new(false),
             store,
             library: RefCell::new(library),
             settings: Rc::new(RefCell::new(settings)),
@@ -193,7 +221,9 @@ impl ReaderWindow {
             current: RefCell::new(None),
             session: Cell::new(0),
             save_pending: Cell::new(false),
+            this: RefCell::default(),
         });
+        inner.this.replace(Some(Rc::downgrade(&inner)));
         let _ = back.set(Rc::downgrade(&inner));
         let this = ReaderWindow { inner };
         this.connect(&open_button, &prev, &next);
@@ -267,7 +297,7 @@ impl ReaderWindow {
             };
             // Đang có hộp thoại hay bảng "Aa" thì không giành phím.
             let panel_open = inner.appearance_button.popover().is_some_and(|p| p.is_visible());
-            if panel_open || inner.window.visible_dialog().is_some() {
+            if panel_open || inner.marks_ui.is_open() || inner.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
             match key {
@@ -309,6 +339,7 @@ impl ReaderWindow {
         let keep = self.clone();
         inner.window.connect_close_request(move |_| {
             keep.inner.save_library();
+            keep.inner.flush_notes();
             keep.inner.save_settings();
             glib::Propagation::Proceed
         });
@@ -372,6 +403,8 @@ impl ReaderWindow {
             Format::Pdf => Rc::new(PdfReader::new()),
             Format::Epub => Rc::new(EpubReader::new()),
         };
+        inner.marks_ui.close();
+        inner.flush_notes();
         inner.save_library();
         let session = inner.session.get() + 1;
         inner.session.set(session);
@@ -394,6 +427,8 @@ impl ReaderWindow {
         inner.sidebar.set_contents(&[]);
         let marks = inner.library.borrow().find(path).map(|b| b.bookmarks.clone());
         inner.sidebar.set_bookmarks(&marks.unwrap_or_default());
+        inner.sidebar.reset_filter();
+        inner.sidebar.set_notes(&Notes::default());
         inner.split.set_show_sidebar(false);
         inner.back_button.set_visible(true);
         inner.contents_button.set_visible(true);
@@ -414,7 +449,15 @@ impl ReaderWindow {
         });
         inner.appearance_button.set_popover(Some(&panel));
         inner.appearance_button.set_visible(true);
-        inner.current.replace(Some(Current { path: path.to_path_buf(), reader, at: None }));
+        inner.current.replace(Some(Current {
+            path: path.to_path_buf(),
+            reader,
+            at: None,
+            chapter: None,
+            notes: None,
+            selected: None,
+        }));
+        inner.load_notes(path, session);
     }
 
     fn on_event(&self, book: &Path, format: Format, event: ReaderEvent) {
@@ -447,9 +490,17 @@ impl ReaderWindow {
                 inner.relocated(book, location, fraction, chapter);
             }
             ReaderEvent::PasswordNeeded => self.ask_password(book, format),
-            ReaderEvent::Selected { .. }
-            | ReaderEvent::SelectionCleared
-            | ReaderEvent::HighlightClicked { .. } => {}
+            ReaderEvent::Selected { anchor, text, at } => {
+                let can_mark = {
+                    let mut current = inner.current.borrow_mut();
+                    let Some(current) = current.as_mut() else { return };
+                    current.selected = Some((anchor, text.clone(), at));
+                    current.notes.is_some()
+                };
+                inner.marks_ui.selection(at, &text, can_mark);
+            }
+            ReaderEvent::SelectionCleared => inner.marks_ui.close_selection(),
+            ReaderEvent::HighlightClicked { id, at } => inner.edit_mark(id, at),
             ReaderEvent::Failed(e) => {
                 inner.show_library();
                 inner.show_error(&e);
@@ -488,6 +539,8 @@ impl Inner {
 
     /// Đóng sách đang đọc và hiện lưới thư viện.
     fn show_library(&self) {
+        self.marks_ui.close();
+        self.flush_notes();
         self.session.set(self.session.get() + 1);
         self.save_library();
         let closed = self.current.borrow_mut().take();
@@ -536,12 +589,13 @@ impl Inner {
             let Some(current) = current.as_mut().filter(|c| c.path == book) else {
                 return;
             };
-            let label = match (&location, chapter) {
+            let label = match (&location, chapter.as_deref()) {
                 (Location::Pdf(page), _) => format!("Trang {}", page + 1),
                 (Location::Epub(_), Some(chapter)) => format!("{chapter} · {:.0}%", fraction * 100.0),
                 (Location::Epub(_), None) => format!("Vị trí {:.0}%", fraction * 100.0),
             };
             current.at = Some((location.clone(), label));
+            current.chapter = chapter;
         }
         self.progress.set_value(fraction);
         self.percent.set_label(&format!("{:.0}%", fraction * 100.0));
@@ -566,6 +620,133 @@ impl Inner {
         self.save_pending.set(false);
         if let Err(e) = self.store.save_library(&self.library.borrow()) {
             eprintln!("Không lưu được thư viện: {e}");
+        }
+    }
+
+    /// Đọc file để lấy mã sách ở luồng phụ, rồi nạp ghi chú.
+    fn load_notes(&self, path: &Path, session: u64) {
+        let Some(weak) = self.this.borrow().clone() else { return };
+        let path = path.to_path_buf();
+        glib::spawn_future_local(async move {
+            let id = gio::spawn_blocking(move || book_id(&path)).await;
+            let Some(inner) = weak.upgrade().filter(|i| i.session.get() == session) else {
+                return;
+            };
+            match id {
+                Ok(Ok(id)) => {
+                    let notes = inner.store.load_notes(&id);
+                    if let Some(current) = inner.current.borrow_mut().as_mut() {
+                        current.notes = Some((id, notes));
+                    }
+                    inner.show_notes(true);
+                }
+                _ => eprintln!("Không đọc được file để nạp ghi chú"),
+            }
+        });
+    }
+
+    /// Cập nhật thanh bên, và cả trang sách nếu hình vẽ thay đổi.
+    fn show_notes(&self, redraw: bool) {
+        let (notes, reader) = {
+            let current = self.current.borrow();
+            let Some(current) = current.as_ref() else { return };
+            let Some((_, notes)) = &current.notes else { return };
+            (notes.clone(), current.reader.clone())
+        };
+        self.sidebar.set_notes(&notes);
+        if redraw {
+            reader.set_highlights(&notes.items);
+        }
+    }
+
+    fn edit_notes<T>(&self, edit: impl FnOnce(&mut Notes) -> T) -> Option<T> {
+        let mut current = self.current.borrow_mut();
+        let (_, notes) = current.as_mut()?.notes.as_mut()?;
+        Some(edit(notes))
+    }
+
+    fn edit_mark(&self, id: u64, at: ScreenRect) {
+        let item = self.edit_notes(|notes| notes.get(id).cloned()).flatten();
+        if let Some(item) = item {
+            self.marks_ui.editor(at, &item);
+        }
+    }
+
+    fn mark_action(self: &Rc<Inner>, action: MarkAction) {
+        match action {
+            MarkAction::Create => {
+                let taken = self.current.borrow_mut().as_mut().and_then(|c| {
+                    let label = match (&c.at, &c.chapter) {
+                        (Some((Location::Pdf(page), _)), _) => format!("Trang {}", page + 1),
+                        (_, Some(chapter)) => chapter.clone(),
+                        _ => "Không có chương".to_string(),
+                    };
+                    c.selected.take().map(|s| (s, label, c.reader.clone()))
+                });
+                let Some(((anchor, text, at), label, reader)) = taken else { return };
+                let mark = self.settings.borrow().last_mark;
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                self.marks_ui.close();
+                reader.clear_selection();
+                if let Some(id) = self.edit_notes(|n| n.add(anchor, &text, mark, &label, now)) {
+                    self.show_notes(true);
+                    self.save_notes_now();
+                    self.edit_mark(id, at);
+                }
+            }
+            MarkAction::Copy(text) => self.window.clipboard().set_text(&text),
+            MarkAction::SetMark(id, mark) => {
+                self.edit_notes(|n| n.set_mark(id, mark));
+                self.settings.borrow_mut().last_mark = mark;
+                self.save_settings();
+                self.show_notes(true);
+                self.save_notes_now();
+            }
+            MarkAction::SetNote(id, note) => {
+                self.edit_notes(|n| n.set_note(id, &note));
+                // Gõ liên tục thì chỉ ghi đĩa sau nửa giây.
+                if !self.notes_pending.replace(true) {
+                    let inner = self.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                        inner.flush_notes();
+                    });
+                }
+            }
+            MarkAction::Delete(id) => {
+                self.marks_ui.close();
+                self.edit_notes(|n| n.remove(id));
+                self.show_notes(true);
+                self.save_notes_now();
+            }
+            MarkAction::Closed => {
+                if self.notes_pending.get() {
+                    self.flush_notes();
+                }
+                if let Some(reader) = self.reader() {
+                    reader.clear_selection();
+                }
+            }
+        }
+    }
+
+    /// Ghi phần ghi chú đang chờ, nếu có.
+    fn flush_notes(&self) {
+        if self.notes_pending.get() {
+            self.show_notes(false);
+            self.save_notes_now();
+        }
+    }
+
+    fn save_notes_now(&self) {
+        self.notes_pending.set(false);
+        let result = match self.current.borrow().as_ref().and_then(|c| c.notes.as_ref()) {
+            Some((id, notes)) => self.store.save_notes(id, notes),
+            None => return,
+        };
+        if let Err(e) = result {
+            self.alert("Không lưu được ghi chú", &e.to_string());
         }
     }
 

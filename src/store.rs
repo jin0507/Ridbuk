@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::notes::Notes;
+use crate::notes::{Mark, Notes};
 use crate::reader::Location;
 use crate::theme::{Appearance, Theme};
 
@@ -90,6 +90,8 @@ impl Library {
 pub struct Settings {
     pub appearance: Appearance,
     pub saved_themes: Vec<(String, Theme)>,
+    /// Kiểu đánh dấu dùng lần trước.
+    pub last_mark: Mark,
 }
 
 pub struct Store {
@@ -113,6 +115,7 @@ impl Store {
         Settings {
             appearance: lenient::<Appearance>(&raw["appearance"]).clamped(),
             saved_themes,
+            last_mark: Mark::deserialize(&raw["last_mark"]).unwrap_or_default(),
         }
     }
     pub fn save_settings(&self, s: &Settings) -> io::Result<()> {
@@ -429,5 +432,16 @@ mod tests {
         let mut saved = fs::File::open(d.path().join("data/covers").join(name)).unwrap();
         let image = cairo::ImageSurface::create_from_png(&mut saved).unwrap();
         assert_eq!((image.width(), image.height()), (250, 400));
+    }
+
+    #[test]
+    fn last_used_mark_is_remembered() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::new(d.path().join("c"), d.path().join("d"));
+        for mark in [Mark::Squiggly, Mark::Highlight(crate::theme::Rgb(1, 2, 3))] {
+            let settings = Settings { last_mark: mark, ..Settings::default() };
+            store.save_settings(&settings).unwrap();
+            assert_eq!(store.load_settings().last_mark, mark);
+        }
     }
 }

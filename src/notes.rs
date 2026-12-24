@@ -40,6 +40,44 @@ pub enum Anchor {
     Pdf { page: u32, rects: Vec<PdfRect> },
 }
 
+impl Anchor {
+    /// Khóa để xếp các đoạn theo thứ tự trong sách.
+    pub fn order_key(&self) -> Vec<i64> {
+        match self {
+            // CFI khoảng: "epubcfi(cha,đầu,cuối)". Lấy các bước số của cha và điểm đầu,
+            // bỏ phần trong ngoặc vuông (mã phần tử có thể chứa chữ số).
+            Anchor::Epub(cfi) => {
+                let mut key = Vec::new();
+                let (mut number, mut bracket, mut commas) = (None::<i64>, false, 0);
+                for c in cfi.strip_prefix("epubcfi(").unwrap_or(cfi).chars() {
+                    match c {
+                        '[' => bracket = true,
+                        ']' => bracket = false,
+                        _ if bracket => {}
+                        '0'..='9' => {
+                            let digit = i64::from(c as u8 - b'0');
+                            number = Some(number.unwrap_or(0).saturating_mul(10).saturating_add(digit));
+                        }
+                        _ => {
+                            key.extend(number.take());
+                            commas += u8::from(c == ',');
+                            if commas == 2 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                key.extend(number);
+                key
+            }
+            Anchor::Pdf { page, rects } => {
+                let (x, y) = rects.first().map_or((0.0, 0.0), |r| (r.x, r.y));
+                vec![i64::from(*page), (y * 100.0) as i64, (x * 100.0) as i64]
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Highlight {
     pub id: u64,
@@ -98,14 +136,17 @@ impl Notes {
         self.items.iter().find(|h| h.id == id)
     }
 
-    /// Lọc theo đoạn trích hoặc ghi chú, không phân biệt hoa thường.
+    /// Lọc theo đoạn trích hoặc ghi chú, không phân biệt hoa thường; theo thứ tự trong sách.
     pub fn filter(&self, query: &str) -> Vec<&Highlight> {
         let query = query.to_lowercase();
         let has = |text: &str| text.to_lowercase().contains(&query);
-        self.items
+        let mut found: Vec<&Highlight> = self
+            .items
             .iter()
             .filter(|h| has(&h.text) || h.note.as_deref().is_some_and(has))
-            .collect()
+            .collect();
+        found.sort_by_cached_key(|h| h.anchor.order_key());
+        found
     }
 }
 
@@ -165,6 +206,26 @@ mod tests {
         let ids: Vec<u64> = n.filter("trôi").iter().map(|h| h.id).collect();
         assert_eq!(ids, [a, b]);
         assert_eq!(n.filter("").len(), 3);
+    }
+
+    #[test]
+    fn listed_in_book_order_not_creation_order() {
+        let mut n = Notes::default();
+        let at = |n: &mut Notes, cfi: &str| n.add(Anchor::Epub(cfi.into()), "x", Mark::default(), "C", 1);
+        let later = at(&mut n, "epubcfi(/6/10!/4/2,/1:0,/1:5)");
+        let second = at(&mut n, "epubcfi(/6/4[ch2]!/4/12,/1:0,/1:5)");
+        let first = at(&mut n, "epubcfi(/6/4[ch2]!/4/2[p9],/1:30,/1:35)");
+        let ids: Vec<u64> = n.filter("").iter().map(|h| h.id).collect();
+        assert_eq!(ids, [first, second, later]);
+    }
+
+    #[test]
+    fn pdf_order_is_page_then_top_to_bottom() {
+        let key = |page, y| {
+            Anchor::Pdf { page, rects: vec![PdfRect { x: 0.0, y, width: 1.0, height: 1.0 }] }.order_key()
+        };
+        assert!(key(0, 700.0) < key(1, 10.0));
+        assert!(key(1, 10.0) < key(1, 90.0));
     }
 
     #[test]

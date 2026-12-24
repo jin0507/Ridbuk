@@ -1,20 +1,126 @@
-//! Thanh bên: mục lục và đánh dấu trang.
+//! Thanh bên: mục lục, ghi chú và đánh dấu trang.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk::pango;
-use gtk::prelude::*;
+use adw::prelude::*;
+use gtk::{glib, pango};
 use gtk4 as gtk;
+use libadwaita as adw;
 
+use crate::notes::{Anchor, Highlight, Notes};
 use crate::reader::{Location, TocEntry};
 use crate::store::Bookmark;
+use crate::ui::selection::symbol;
 
 type OnLocation = Rc<dyn Fn(Location)>;
+type OnId = Rc<dyn Fn(u64)>;
+
+/// Tab "Ghi chú": giữ bản sao để lọc mà không cần hỏi lại cửa sổ.
+struct NoteList {
+    groups: gtk::Box,
+    search: gtk::SearchEntry,
+    notes: RefCell<Notes>,
+    on_go: OnLocation,
+    on_delete: OnId,
+}
+
+impl NoteList {
+    fn rebuild(&self) {
+        while let Some(child) = self.groups.first_child() {
+            self.groups.remove(&child);
+        }
+        let notes = self.notes.borrow();
+        let found = notes.filter(&self.search.text());
+        if found.is_empty() {
+            let text = if notes.items.is_empty() { "Chưa có ghi chú nào" } else { "Không tìm thấy" };
+            let empty = gtk::Label::new(Some(text));
+            empty.add_css_class("dim-label");
+            empty.set_margin_top(18);
+            self.groups.append(&empty);
+            return;
+        }
+        for group in found.chunk_by(|a, b| a.label == b.label) {
+            let cards = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            cards.set_margin_top(6);
+            for item in group {
+                cards.append(&self.card(item));
+            }
+            let section = gtk::Expander::builder()
+                .label(group[0].label.as_str())
+                .expanded(true)
+                .child(&cards)
+                .build();
+            self.groups.append(&section);
+        }
+    }
+
+    fn card(&self, item: &Highlight) -> gtk::Box {
+        let text = |value: &str, lines: i32| {
+            gtk::Label::builder()
+                .label(value)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(pango::WrapMode::WordChar)
+                .lines(lines)
+                .ellipsize(pango::EllipsizeMode::End)
+                .hexpand(true)
+                .build()
+        };
+        let sign = gtk::Label::new(None);
+        sign.set_markup(&symbol(item.mark));
+        sign.set_valign(gtk::Align::Start);
+        sign.set_width_chars(2);
+        let quote = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        quote.append(&sign);
+        quote.append(&text(&item.text, 4));
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.append(&quote);
+        if let Some(note) = &item.note {
+            content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            content.append(&text(note, 4));
+        }
+        let open = gtk::Button::builder().child(&content).build();
+        open.add_css_class("flat");
+        let (go, target) = (
+            self.on_go.clone(),
+            match &item.anchor {
+                Anchor::Epub(cfi) => Location::Epub(cfi.clone()),
+                Anchor::Pdf { page, .. } => Location::Pdf(*page),
+            },
+        );
+        open.connect_clicked(move |_| go(target.clone()));
+
+        let date = glib::DateTime::from_unix_local(item.created_at as i64)
+            .and_then(|d| d.format("%d/%m/%Y %H:%M"))
+            .map(String::from)
+            .unwrap_or_default();
+        let date = text(&date, 1);
+        date.add_css_class("dim-label");
+        date.add_css_class("caption");
+        date.set_margin_start(12);
+        let remove = gtk::Button::from_icon_name("user-trash-symbolic");
+        remove.add_css_class("flat");
+        remove.set_tooltip_text(Some("Xóa ghi chú này"));
+        let (delete, id) = (self.on_delete.clone(), item.id);
+        remove.connect_clicked(move |_| delete(id));
+        let foot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        foot.append(&date);
+        foot.append(&remove);
+
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        card.add_css_class("card");
+        card.append(&open);
+        card.append(&foot);
+        card
+    }
+}
 
 pub struct Sidebar {
     root: gtk::Box,
     contents: gtk::ListBox,
     bookmarks: gtk::ListBox,
+    notes: Rc<NoteList>,
     on_go: OnLocation,
     on_delete: OnLocation,
 }
@@ -52,39 +158,97 @@ impl Sidebar {
     pub fn new(
         on_go: impl Fn(Location) + 'static,
         on_delete: impl Fn(Location) + 'static,
+        on_delete_note: impl Fn(u64) + 'static,
     ) -> Sidebar {
+        let on_go: OnLocation = Rc::new(on_go);
         let contents = list("Sách này không có mục lục");
         let bookmarks = list("Chưa đánh dấu trang nào");
-        let pages = gtk::Stack::new();
-        for (child, name, title) in [(&contents, "toc", "Mục lục"), (&bookmarks, "marks", "Đánh dấu")] {
-            let scroll = gtk::ScrolledWindow::builder()
+
+        let notes = Rc::new(NoteList {
+            groups: gtk::Box::new(gtk::Orientation::Vertical, 10),
+            search: gtk::SearchEntry::builder()
+                .placeholder_text("Lọc ghi chú…")
+                .margin_start(8)
+                .margin_end(8)
+                .margin_top(6)
+                .build(),
+            notes: RefCell::default(),
+            on_go: on_go.clone(),
+            on_delete: Rc::new(on_delete_note),
+        });
+        notes.groups.set_margin_start(8);
+        notes.groups.set_margin_end(8);
+        notes.groups.set_margin_top(8);
+        notes.groups.set_margin_bottom(8);
+        let weak = Rc::downgrade(&notes);
+        notes.search.connect_search_changed(move |_| {
+            if let Some(notes) = weak.upgrade() {
+                notes.rebuild();
+            }
+        });
+        notes.rebuild();
+
+        let scrolled = |child: &gtk::Widget| {
+            gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .vexpand(true)
                 .child(child)
-                .build();
-            pages.add_titled(&scroll, Some(name), title);
-        }
-        let switcher = gtk::StackSwitcher::builder()
+                .build()
+        };
+        let notes_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        notes_page.append(&scrolled(notes.groups.upcast_ref()));
+        notes_page.append(&notes.search);
+
+        let pages = adw::ViewStack::new();
+        pages.set_vexpand(true);
+        pages.add_titled_with_icon(
+            &scrolled(contents.upcast_ref()),
+            Some("toc"),
+            "Mục lục",
+            "view-list-symbolic",
+        );
+        pages.add_titled_with_icon(&notes_page, Some("notes"), "Ghi chú", "document-edit-symbolic");
+        pages.add_titled_with_icon(
+            &scrolled(bookmarks.upcast_ref()),
+            Some("marks"),
+            "Đánh dấu",
+            "user-bookmarks-symbolic",
+        );
+        // Kiểu hẹp: biểu tượng nằm trên chữ.
+        let switcher = adw::ViewSwitcher::builder()
             .stack(&pages)
-            .halign(gtk::Align::Center)
-            .margin_top(6)
-            .margin_bottom(6)
+            .policy(adw::ViewSwitcherPolicy::Narrow)
+            .margin_top(4)
+            .margin_bottom(4)
+            .margin_start(4)
+            .margin_end(4)
             .build();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("book-sidebar");
-        root.append(&switcher);
         root.append(&pages);
+        root.append(&switcher);
         Sidebar {
             root,
             contents,
             bookmarks,
-            on_go: Rc::new(on_go),
+            notes,
+            on_go,
             on_delete: Rc::new(on_delete),
         }
     }
 
     pub fn widget(&self) -> &gtk::Box {
         &self.root
+    }
+
+    pub fn set_notes(&self, notes: &Notes) {
+        self.notes.notes.replace(notes.clone());
+        self.notes.rebuild();
+    }
+
+    /// Xóa ô lọc khi đổi sách.
+    pub fn reset_filter(&self) {
+        self.notes.search.set_text("");
     }
 
     pub fn set_contents(&self, toc: &[TocEntry]) {

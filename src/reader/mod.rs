@@ -1,5 +1,6 @@
 //! Phần chung của các trình đọc.
 
+pub mod epub;
 pub mod pdf;
 pub mod pdf_core;
 

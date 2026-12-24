@@ -10,6 +10,7 @@ use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
 
+use crate::reader::epub::EpubReader;
 use crate::reader::pdf::PdfReader;
 use crate::reader::{Format, Location, OpenError, Reader, ReaderEvent, inspect};
 use crate::store::{Library, Settings, Store};
@@ -178,6 +179,7 @@ impl ReaderWindow {
         inner.window.add_controller(keys);
 
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        drop.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(inner);
         drop.connect_drop(move |_, value, _, _| {
             let path = value
@@ -233,7 +235,7 @@ impl ReaderWindow {
         let inner = &self.inner;
         let reader: Rc<dyn Reader> = match format {
             Format::Pdf => Rc::new(PdfReader::new()),
-            Format::Epub => return inner.alert("Chưa đọc được EPUB", "Phần đọc EPUB đang được làm."),
+            Format::Epub => Rc::new(EpubReader::new()),
         };
         inner.save_library();
         let session = inner.session.get() + 1;

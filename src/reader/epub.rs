@@ -12,8 +12,9 @@ use serde::Deserialize;
 use serde_json::json;
 use webkit6::prelude::*;
 
-use crate::reader::{Location, OpenError, Reader, ReaderEvent, TocEntry};
-use crate::theme::{Appearance, epub_css};
+use crate::notes::{Anchor, Highlight, Mark};
+use crate::reader::{ScreenRect, Location, OpenError, Reader, ReaderEvent, TocEntry};
+use crate::theme::{Appearance, epub_css, palette};
 
 static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
@@ -46,6 +47,36 @@ enum Message {
     Error {
         message: String,
     },
+    Selected {
+        cfi: String,
+        text: String,
+        rect: RectMessage,
+    },
+    Cleared,
+    Highlight {
+        id: u64,
+        rect: RectMessage,
+    },
+}
+
+/// Trang web gửi tọa độ số thực.
+#[derive(Deserialize)]
+struct RectMessage {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl RectMessage {
+    fn rounded(&self) -> ScreenRect {
+        ScreenRect {
+            x: self.x.round() as i32,
+            y: self.y.round() as i32,
+            width: self.width.round() as i32,
+            height: self.height.round() as i32,
+        }
+    }
 }
 
 fn toc(entries: Vec<TocMessage>) -> Vec<TocEntry> {
@@ -74,12 +105,38 @@ pub fn parse_message(json: &str) -> Option<ReaderEvent> {
             chapter,
         },
         Message::Error { message } => ReaderEvent::Failed(OpenError::Damaged(message)),
+        Message::Selected { cfi, text, rect } if !text.trim().is_empty() => ReaderEvent::Selected {
+            anchor: Anchor::Epub(cfi),
+            text: text.trim().to_string(),
+            at: rect.rounded(),
+        },
+        Message::Selected { .. } | Message::Cleared => ReaderEvent::SelectionCleared,
+        Message::Highlight { id, rect } => ReaderEvent::HighlightClicked { id, at: rect.rounded() },
     })
+}
+
+/// Những gì trang sách cần để vẽ: không gửi đoạn trích hay ghi chú.
+fn payload(items: &[Highlight]) -> serde_json::Value {
+    items
+        .iter()
+        .filter_map(|h| {
+            let Anchor::Epub(cfi) = &h.anchor else {
+                return None;
+            };
+            let (style, colour) = match h.mark {
+                Mark::Highlight(c) => ("highlight", c.hex()),
+                Mark::Underline => ("underline", "#e01b24".to_string()),
+                Mark::Squiggly => ("squiggly", "#e01b24".to_string()),
+                Mark::Strikethrough => ("strikethrough", "#e01b24".to_string()),
+            };
+            Some(json!({ "id": h.id, "cfi": cfi, "style": style, "color": colour }))
+        })
+        .collect()
 }
 
 /// Phần cài đặt mà trang sách cần.
 fn options(a: &Appearance) -> serde_json::Value {
-    json!({ "css": epub_css(a), "margin": a.margin, "columns": a.columns })
+    json!({ "css": epub_css(a), "margin": a.margin, "columns": a.columns, "dark": palette(&a.theme).dark })
 }
 
 /// File của app và cuốn sách đang mở, phục vụ qua `readbok://app/`.
@@ -115,6 +172,8 @@ struct Inner {
     book: Rc<RefCell<Option<PathBuf>>>,
     start: RefCell<Option<String>>,
     appearance: RefCell<Appearance>,
+    /// Các đoạn cần vẽ, giữ lại để gửi khi trang tải xong.
+    marks: RefCell<serde_json::Value>,
     /// Trang đã tải xong script và nhận được lệnh.
     booted: Cell<bool>,
 }
@@ -174,6 +233,7 @@ impl EpubReader {
             book,
             start: RefCell::new(None),
             appearance: RefCell::default(),
+            marks: RefCell::new(json!([])),
             booted: Cell::new(false),
         });
 
@@ -212,6 +272,7 @@ impl Inner {
             self.booted.set(true);
             let mut args = options(&self.appearance.borrow());
             args["lastLocation"] = json!(*self.start.borrow());
+            args["highlights"] = self.marks.borrow().clone();
             self.call("open", &args);
         } else if let Some(event) = parse_message(json) {
             self.emit(event);
@@ -269,6 +330,16 @@ impl Reader for EpubReader {
         self.inner.call("goToFraction", &json!(fraction.clamp(0.0, 1.0)));
     }
 
+    fn set_highlights(&self, items: &[Highlight]) {
+        let marks = payload(items);
+        self.inner.marks.replace(marks.clone());
+        self.inner.call("setHighlights", &marks);
+    }
+
+    fn clear_selection(&self) {
+        self.inner.call("clearSelection", &json!(null));
+    }
+
     fn apply(&self, a: &Appearance) {
         self.inner.appearance.replace(a.clone());
         self.inner.call("apply", &options(a));
@@ -318,6 +389,51 @@ mod tests {
         for junk in ["", "{}", "[1]", r#"{"type":"boot"}"#, r#"{"type":"relocate"}"#] {
             assert_eq!(parse_message(junk), None, "{junk}");
         }
+    }
+
+    #[test]
+    fn selection_with_cfi_and_rect() {
+        let json = r#"{"type":"selected","cfi":"epubcfi(/6/2!/4,/1:0,/1:5)","text":"  Trôi đi ","rect":{"x":1.6,"y":-2.4,"width":30,"height":10}}"#;
+        assert_eq!(
+            parse_message(json),
+            Some(ReaderEvent::Selected {
+                anchor: Anchor::Epub("epubcfi(/6/2!/4,/1:0,/1:5)".into()),
+                text: "Trôi đi".into(),
+                at: ScreenRect { x: 2, y: -2, width: 30, height: 10 },
+            })
+        );
+    }
+
+    #[test]
+    fn empty_selection_and_clearing() {
+        let empty = r#"{"type":"selected","cfi":"c","text":"  ","rect":{"x":0,"y":0,"width":1,"height":1}}"#;
+        assert_eq!(parse_message(empty), Some(ReaderEvent::SelectionCleared));
+        assert_eq!(parse_message(r#"{"type":"cleared"}"#), Some(ReaderEvent::SelectionCleared));
+    }
+
+    #[test]
+    fn highlight_click() {
+        let json = r#"{"type":"highlight","id":7,"rect":{"x":0,"y":0,"width":1,"height":1}}"#;
+        assert_eq!(
+            parse_message(json),
+            Some(ReaderEvent::HighlightClicked { id: 7, at: ScreenRect { x: 0, y: 0, width: 1, height: 1 } })
+        );
+    }
+
+    #[test]
+    fn page_payload_never_carries_note_text() {
+        let items = [Highlight {
+            id: 3,
+            anchor: Anchor::Epub("cfi".into()),
+            text: "bí mật".into(),
+            note: Some("</script>".into()),
+            mark: Mark::Squiggly,
+            label: "C".into(),
+            created_at: 0,
+        }];
+        let json = payload(&items).to_string();
+        assert!(json.contains(r#""style":"squiggly""#) && json.contains(r#""id":3"#));
+        assert!(!json.contains("bí mật") && !json.contains("script"));
     }
 
     #[test]

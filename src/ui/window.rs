@@ -447,6 +447,9 @@ impl ReaderWindow {
                 inner.relocated(book, location, fraction, chapter);
             }
             ReaderEvent::PasswordNeeded => self.ask_password(book, format),
+            ReaderEvent::Selected { .. }
+            | ReaderEvent::SelectionCleared
+            | ReaderEvent::HighlightClicked { .. } => {}
             ReaderEvent::Failed(e) => {
                 inner.show_library();
                 inner.show_error(&e);

@@ -10,6 +10,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::notes::{Anchor, Highlight};
 use crate::theme::Appearance;
 
 /// Vị trí trong sách: CFI/href của EPUB, hoặc số trang PDF tính từ 0.
@@ -53,8 +54,29 @@ pub struct TocEntry {
     pub children: Vec<TocEntry>,
 }
 
+/// Vị trí trên màn hình, tính theo widget của trình đọc.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct ScreenRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReaderEvent {
+    /// Người đọc vừa bôi đen một đoạn.
+    Selected {
+        anchor: Anchor,
+        text: String,
+        at: ScreenRect,
+    },
+    SelectionCleared,
+    /// Bấm vào một đoạn đã đánh dấu.
+    HighlightClicked {
+        id: u64,
+        at: ScreenRect,
+    },
     Ready {
         title: Option<String>,
         author: Option<String>,
@@ -80,6 +102,9 @@ pub trait Reader {
     fn go_to(&self, to: &Location);
     fn go_to_fraction(&self, fraction: f64);
     fn apply(&self, a: &Appearance);
+    /// Thay toàn bộ những đoạn đang được vẽ.
+    fn set_highlights(&self, items: &[Highlight]);
+    fn clear_selection(&self);
 }
 
 /// Nhận dạng file theo nội dung và chặn sớm những file không mở được.

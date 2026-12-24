@@ -13,6 +13,7 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::reader::pdf_core::{PageImage, PdfDoc, PdfError, clamp_page, page_fraction};
+use crate::notes::Highlight;
 use crate::reader::{Location, OpenError, Reader, ReaderEvent, TocEntry};
 use crate::theme::{Appearance, Palette, PdfZoom, palette};
 
@@ -400,6 +401,10 @@ impl Reader for PdfReader {
         let page = (fraction.clamp(0.0, 1.0) * f64::from(last)).round() as u32;
         self.inner.show_page(page);
     }
+
+    fn set_highlights(&self, _items: &[Highlight]) {}
+
+    fn clear_selection(&self) {}
 
     fn apply(&self, a: &Appearance) {
         self.inner.look.set(look(a));

@@ -1,6 +1,6 @@
 //! Cửa sổ chính: mở file, điều khiển trình đọc, nhớ vị trí đọc.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,10 +16,14 @@ use crate::reader::{Format, Location, OpenError, Reader, ReaderEvent, inspect};
 use crate::store::{Library, Settings, Store};
 use crate::theme::{Appearance, palette};
 use crate::ui::appearance::{AppearancePanel, theme_css};
+use crate::ui::library::LibraryView;
+use crate::ui::sidebar::Sidebar;
 
 struct Current {
     path: PathBuf,
     reader: Rc<dyn Reader>,
+    /// Chỗ đang đọc và nhãn để đặt cho đánh dấu trang.
+    at: Option<(Location, String)>,
 }
 
 struct Inner {
@@ -27,6 +31,12 @@ struct Inner {
     title: adw::WindowTitle,
     stack: gtk::Stack,
     holder: gtk::Box,
+    split: adw::OverlaySplitView,
+    sidebar: Sidebar,
+    shelf: LibraryView,
+    back_button: gtk::Button,
+    contents_button: gtk::ToggleButton,
+    bookmark_button: gtk::Button,
     bottom: gtk::Box,
     progress: gtk::Scale,
     percent: gtk::Label,
@@ -51,6 +61,16 @@ impl ReaderWindow {
     pub fn new(app: &adw::Application, store: Rc<Store>) -> ReaderWindow {
         let title = adw::WindowTitle::new("Readbok", "");
         let header = adw::HeaderBar::builder().title_widget(&title).build();
+        let back_button = gtk::Button::from_icon_name("go-home-symbolic");
+        back_button.set_tooltip_text(Some("Về thư viện"));
+        back_button.set_visible(false);
+        header.pack_start(&back_button);
+        let contents_button = gtk::ToggleButton::builder()
+            .icon_name("view-list-symbolic")
+            .tooltip_text("Mục lục và đánh dấu")
+            .visible(false)
+            .build();
+        header.pack_start(&contents_button);
         let open_button = gtk::Button::with_label("Mở sách");
         header.pack_start(&open_button);
         let appearance_button = gtk::MenuButton::builder()
@@ -59,16 +79,52 @@ impl ReaderWindow {
             .visible(false)
             .build();
         header.pack_end(&appearance_button);
+        let bookmark_button = gtk::Button::from_icon_name("user-bookmarks-symbolic");
+        bookmark_button.set_tooltip_text(Some("Đánh dấu trang này"));
+        bookmark_button.set_visible(false);
+        header.pack_end(&bookmark_button);
 
-        let empty = adw::StatusPage::builder()
-            .icon_name("accessories-dictionary-symbolic")
-            .title("Chưa mở cuốn nào")
-            .description("Bấm \"Mở sách\" hoặc kéo file EPUB, PDF vào đây.")
-            .build();
+        // Các widget con gọi ngược về cửa sổ qua `Weak`, gán sau khi `Inner` được tạo.
+        let back: Rc<OnceCell<std::rc::Weak<Inner>>> = Rc::default();
+        let call = |f: fn(ReaderWindow, PathBuf)| {
+            let back = back.clone();
+            move |path: PathBuf| {
+                if let Some(inner) = back.get().and_then(std::rc::Weak::upgrade) {
+                    f(ReaderWindow { inner }, path);
+                }
+            }
+        };
+        let shelf = LibraryView::new(
+            call(|w, path| w.open_from_library(&path)),
+            call(|w, path| w.remove_book(&path)),
+        );
+        let go = back.clone();
+        let delete = back.clone();
+        let sidebar = Sidebar::new(
+            move |to| {
+                if let Some(reader) = go.get().and_then(std::rc::Weak::upgrade).and_then(|i| i.reader()) {
+                    reader.go_to(&to);
+                }
+            },
+            move |to| {
+                if let Some(inner) = delete.get().and_then(std::rc::Weak::upgrade) {
+                    // Đợi nút đang được bấm xử lý xong rồi mới dựng lại danh sách.
+                    glib::idle_add_local_once(move || inner.toggle_bookmark(&to, ""));
+                }
+            },
+        );
+
         let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let split = adw::OverlaySplitView::builder()
+            .sidebar(sidebar.widget())
+            .content(&holder)
+            .collapsed(true)
+            .show_sidebar(false)
+            .max_sidebar_width(320.0)
+            .build();
         let stack = gtk::Stack::new();
-        stack.add_named(&empty, Some("empty"));
-        stack.add_named(&holder, Some("reading"));
+        stack.add_named(shelf.widget(), Some("library"));
+        stack.add_named(&split, Some("reading"));
 
         let prev = gtk::Button::from_icon_name("go-previous-symbolic");
         prev.set_tooltip_text(Some("Trang trước"));
@@ -119,6 +175,12 @@ impl ReaderWindow {
             title,
             stack,
             holder,
+            split,
+            sidebar,
+            shelf,
+            back_button,
+            contents_button,
+            bookmark_button,
             bottom,
             progress,
             percent,
@@ -132,9 +194,11 @@ impl ReaderWindow {
             session: Cell::new(0),
             save_pending: Cell::new(false),
         });
+        let _ = back.set(Rc::downgrade(&inner));
         let this = ReaderWindow { inner };
         this.connect(&open_button, &prev, &next);
         this.inner.paint();
+        this.inner.show_library();
         this
     }
 
@@ -149,6 +213,27 @@ impl ReaderWindow {
         open_button.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
                 ReaderWindow { inner }.choose_file();
+            }
+        });
+
+        let weak = Rc::downgrade(inner);
+        inner.back_button.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.show_library();
+            }
+        });
+        inner
+            .contents_button
+            .bind_property("active", &inner.split, "show-sidebar")
+            .bidirectional()
+            .sync_create()
+            .build();
+        let weak = Rc::downgrade(inner);
+        inner.bookmark_button.connect_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else { return };
+            let at = inner.current.borrow().as_ref().and_then(|c| c.at.clone());
+            if let Some((location, label)) = at {
+                inner.toggle_bookmark(&location, &label);
             }
         });
 
@@ -248,6 +333,31 @@ impl ReaderWindow {
         });
     }
 
+    /// Mở từ lưới thư viện: file đã mất thì hỏi có gỡ không.
+    fn open_from_library(&self, path: &Path) {
+        if path.exists() {
+            return self.open_file(path);
+        }
+        let dialog = adw::AlertDialog::new(
+            Some("Không tìm thấy file"),
+            Some("File đã bị xóa hoặc chuyển chỗ. Gỡ khỏi thư viện?"),
+        );
+        dialog.add_responses(&[("cancel", "Giữ lại"), ("remove", "Gỡ")]);
+        dialog.set_close_response("cancel");
+        let (this, path) = (self.clone(), path.to_path_buf());
+        dialog.connect_response(Some("remove"), move |_, _| this.remove_book(&path));
+        dialog.present(Some(&self.inner.window));
+    }
+
+    /// Gỡ khỏi danh sách; không đụng tới file sách.
+    fn remove_book(&self, path: &Path) {
+        self.inner.library.borrow_mut().remove(path);
+        self.inner.save_library();
+        let this = self.clone();
+        // Lưới đang xử lý cú bấm, đợi xong rồi mới dựng lại.
+        glib::idle_add_local_once(move || this.inner.show_library());
+    }
+
     pub fn open_file(&self, path: &Path) {
         let format = match inspect(path) {
             Ok(format) => format,
@@ -281,6 +391,13 @@ impl ReaderWindow {
             inner.holder.remove(&child);
         }
         inner.holder.append(&reader.widget());
+        inner.sidebar.set_contents(&[]);
+        let marks = inner.library.borrow().find(path).map(|b| b.bookmarks.clone());
+        inner.sidebar.set_bookmarks(&marks.unwrap_or_default());
+        inner.split.set_show_sidebar(false);
+        inner.back_button.set_visible(true);
+        inner.contents_button.set_visible(true);
+        inner.bookmark_button.set_visible(true);
         inner.stack.set_visible_child_name("reading");
         inner.bottom.set_visible(true);
         inner.percent.set_label("");
@@ -297,13 +414,14 @@ impl ReaderWindow {
         });
         inner.appearance_button.set_popover(Some(&panel));
         inner.appearance_button.set_visible(true);
-        inner.current.replace(Some(Current { path: path.to_path_buf(), reader }));
+        inner.current.replace(Some(Current { path: path.to_path_buf(), reader, at: None }));
     }
 
     fn on_event(&self, book: &Path, format: Format, event: ReaderEvent) {
         let inner = &self.inner;
         match event {
-            ReaderEvent::Ready { title, author, cover_png, .. } => {
+            ReaderEvent::Ready { title, author, cover_png, toc } => {
+                inner.sidebar.set_contents(&toc);
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
@@ -325,11 +443,14 @@ impl ReaderWindow {
                 }
                 inner.save_library();
             }
-            ReaderEvent::Relocated { location, fraction, .. } => {
-                inner.relocated(book, location, fraction);
+            ReaderEvent::Relocated { location, fraction, chapter } => {
+                inner.relocated(book, location, fraction, chapter);
             }
             ReaderEvent::PasswordNeeded => self.ask_password(book, format),
-            ReaderEvent::Failed(e) => inner.show_error(&e),
+            ReaderEvent::Failed(e) => {
+                inner.show_library();
+                inner.show_error(&e);
+            }
         }
     }
 
@@ -343,6 +464,12 @@ impl ReaderWindow {
         dialog.add_responses(&[("cancel", "Hủy"), ("open", "Mở")]);
         dialog.set_default_response(Some("open"));
         dialog.set_close_response("cancel");
+        let weak = Rc::downgrade(&self.inner);
+        dialog.connect_response(Some("cancel"), move |_, _| {
+            if let Some(inner) = weak.upgrade() {
+                inner.show_library();
+            }
+        });
         let (this, book) = (self.clone(), book.to_path_buf());
         dialog.connect_response(Some("open"), move |_, _| {
             this.start(&book, format, Some(&entry.text()));
@@ -356,9 +483,62 @@ impl Inner {
         self.current.borrow().as_ref().map(|c| c.reader.clone())
     }
 
-    fn relocated(self: &Rc<Self>, book: &Path, location: Location, fraction: f64) {
-        if self.current.borrow().as_ref().is_none_or(|c| c.path != book) {
+    /// Đóng sách đang đọc và hiện lưới thư viện.
+    fn show_library(&self) {
+        self.session.set(self.session.get() + 1);
+        self.save_library();
+        let closed = self.current.borrow_mut().take();
+        drop(closed);
+        while let Some(child) = self.holder.first_child() {
+            self.holder.remove(&child);
+        }
+        self.split.set_show_sidebar(false);
+        for widget in [
+            self.back_button.upcast_ref::<gtk::Widget>(),
+            self.contents_button.upcast_ref(),
+            self.bookmark_button.upcast_ref(),
+            self.appearance_button.upcast_ref(),
+            self.bottom.upcast_ref(),
+        ] {
+            widget.set_visible(false);
+        }
+        self.title.set_title("Readbok");
+        self.title.set_subtitle("");
+        let library = self.library.borrow();
+        self.shelf
+            .show(&library.recent(), |name| self.store.cover_path(name));
+        self.stack.set_visible_child_name("library");
+    }
+
+    fn toggle_bookmark(&self, location: &Location, label: &str) {
+        let Some(book) = self.current.borrow().as_ref().map(|c| c.path.clone()) else {
             return;
+        };
+        let marks = {
+            let mut library = self.library.borrow_mut();
+            let Some(opened_at) = library.find(&book).map(|b| b.opened_at) else {
+                return;
+            };
+            let entry = library.open_entry(&book, opened_at);
+            entry.toggle_bookmark(location, label);
+            entry.bookmarks.clone()
+        };
+        self.sidebar.set_bookmarks(&marks);
+        self.save_library();
+    }
+
+    fn relocated(self: &Rc<Self>, book: &Path, location: Location, fraction: f64, chapter: Option<String>) {
+        {
+            let mut current = self.current.borrow_mut();
+            let Some(current) = current.as_mut().filter(|c| c.path == book) else {
+                return;
+            };
+            let label = match (&location, chapter) {
+                (Location::Pdf(page), _) => format!("Trang {}", page + 1),
+                (Location::Epub(_), Some(chapter)) => format!("{chapter} · {:.0}%", fraction * 100.0),
+                (Location::Epub(_), None) => format!("Vị trí {:.0}%", fraction * 100.0),
+            };
+            current.at = Some((location.clone(), label));
         }
         self.progress.set_value(fraction);
         self.percent.set_label(&format!("{:.0}%", fraction * 100.0));

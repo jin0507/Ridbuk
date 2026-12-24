@@ -29,6 +29,22 @@ pub struct BookEntry {
     pub opened_at: u64,
 }
 
+impl BookEntry {
+    /// Thêm đánh dấu, hoặc bỏ nếu chỗ này đã đánh dấu. Trả `true` khi vừa thêm.
+    pub fn toggle_bookmark(&mut self, location: &Location, label: &str) -> bool {
+        let before = self.bookmarks.len();
+        self.bookmarks.retain(|b| b.location != *location);
+        let added = self.bookmarks.len() == before;
+        if added {
+            self.bookmarks.push(Bookmark {
+                location: location.clone(),
+                label: label.to_string(),
+            });
+        }
+        added
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
@@ -93,6 +109,9 @@ impl Store {
     }
     pub fn save_library(&self, l: &Library) -> io::Result<()> {
         save(&self.data_dir.join("library.json"), l)
+    }
+    pub fn cover_path(&self, name: &str) -> PathBuf {
+        self.data_dir.join("covers").join(name)
     }
     pub fn save_cover(&self, book: &Path, png: &[u8]) -> io::Result<String> {
         let hash = Md5::digest(book.as_os_str().as_encoded_bytes());
@@ -202,6 +221,15 @@ mod tests {
         assert!(lib.find(&file).is_none());
         lib.open_entry(&file, 1);
         assert!(lib.find(&d.path().join(".").join("a.pdf")).is_some());
+    }
+
+    #[test]
+    fn toggle_bookmark_adds_then_removes() {
+        let mut book = BookEntry::default();
+        assert!(book.toggle_bookmark(&Location::Pdf(3), "Trang 4"));
+        assert_eq!(book.bookmarks.len(), 1);
+        assert!(!book.toggle_bookmark(&Location::Pdf(3), "khác"));
+        assert!(book.bookmarks.is_empty());
     }
 
     #[test]

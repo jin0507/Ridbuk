@@ -3,8 +3,9 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::nav::{History, bars_visible};
 use crate::notes::{Anchor, Notes, book_id};
 
 use adw::prelude::*;
@@ -33,10 +34,22 @@ struct Current {
     notes: Option<(String, Notes)>,
     /// Đoạn đang bôi đen và chỗ của nó trên màn hình.
     selected: Option<(Anchor, String, ScreenRect)>,
+    history: History,
+    /// Thông tin để hiện trong hộp "Thông tin sách".
+    info: Vec<(String, String)>,
 }
 
 struct Inner {
     window: adw::ApplicationWindow,
+    toolbar: adw::ToolbarView,
+    header: adw::HeaderBar,
+    search_button: gtk::Button,
+    info_button: gtk::Button,
+    return_button: gtk::Button,
+    detail: gtk::Label,
+    /// Chỗ con trỏ lần cuối (theo chiều dọc), để tự ẩn thanh.
+    pointer_y: Cell<f64>,
+    last_slide: Cell<Option<Instant>>,
     title: adw::WindowTitle,
     stack: gtk::Stack,
     holder: gtk::Box,
@@ -96,6 +109,14 @@ impl ReaderWindow {
         bookmark_button.set_tooltip_text(Some("Đánh dấu trang này"));
         bookmark_button.set_visible(false);
         header.pack_end(&bookmark_button);
+        let search_button = gtk::Button::from_icon_name("system-search-symbolic");
+        search_button.set_tooltip_text(Some("Tìm trong sách (Ctrl+F)"));
+        search_button.set_visible(false);
+        header.pack_end(&search_button);
+        let info_button = gtk::Button::from_icon_name("help-about-symbolic");
+        info_button.set_tooltip_text(Some("Thông tin sách"));
+        info_button.set_visible(false);
+        header.pack_end(&info_button);
 
         // Các widget con gọi ngược về cửa sổ qua `Weak`, gán sau khi `Inner` được tạo.
         let back: Rc<OnceCell<std::rc::Weak<Inner>>> = Rc::default();
@@ -114,10 +135,15 @@ impl ReaderWindow {
         let go = back.clone();
         let delete = back.clone();
         let drop_note = back.clone();
+        let search = back.clone();
+        let hit = back.clone();
         let sidebar = Sidebar::new(
             move |to| {
-                if let Some(reader) = go.get().and_then(std::rc::Weak::upgrade).and_then(|i| i.reader()) {
-                    reader.go_to(&to);
+                if let Some(inner) = go.get().and_then(std::rc::Weak::upgrade) {
+                    inner.leave_place();
+                    if let Some(reader) = inner.reader() {
+                        reader.go_to(&to);
+                    }
                 }
             },
             move |to| {
@@ -129,6 +155,19 @@ impl ReaderWindow {
             move |id| {
                 if let Some(inner) = drop_note.get().and_then(std::rc::Weak::upgrade) {
                     glib::idle_add_local_once(move || inner.mark_action(MarkAction::Delete(id)));
+                }
+            },
+            move |query| {
+                if let Some(reader) = search.get().and_then(std::rc::Weak::upgrade).and_then(|i| i.reader()) {
+                    reader.search(&query);
+                }
+            },
+            move |anchor| {
+                if let Some(inner) = hit.get().and_then(std::rc::Weak::upgrade) {
+                    inner.leave_place();
+                    if let Some(reader) = inner.reader() {
+                        reader.show_hit(&anchor);
+                    }
                 }
             },
         );
@@ -153,9 +192,18 @@ impl ReaderWindow {
         progress.set_hexpand(true);
         progress.set_draw_value(false);
         let percent = gtk::Label::builder().width_chars(5).build();
+        let return_button = gtk::Button::from_icon_name("edit-undo-symbolic");
+        return_button.set_tooltip_text(Some("Quay lại chỗ vừa đọc"));
+        return_button.set_visible(false);
+        let detail = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        detail.add_css_class("caption");
+        detail.add_css_class("dim-label");
         let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for widget in [
             prev.upcast_ref::<gtk::Widget>(),
+            return_button.upcast_ref(),
             progress.upcast_ref(),
             percent.upcast_ref(),
             next.upcast_ref(),
@@ -165,11 +213,15 @@ impl ReaderWindow {
         bottom.set_margin_start(6);
         bottom.set_margin_end(6);
         bottom.set_visible(false);
+        let footer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        footer.add_css_class("bottom-bar");
+        footer.append(&bottom);
+        footer.append(&detail);
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&stack));
-        toolbar.add_bottom_bar(&bottom);
+        toolbar.add_bottom_bar(&footer);
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -179,7 +231,6 @@ impl ReaderWindow {
             .content(&toolbar)
             .build();
         window.add_css_class("readbok");
-        bottom.add_css_class("bottom-bar");
         let colours = gtk::CssProvider::new();
         gtk::style_context_add_provider_for_display(
             &gtk::prelude::WidgetExt::display(&window),
@@ -198,6 +249,14 @@ impl ReaderWindow {
         let settings = store.load_settings();
         let inner = Rc::new(Inner {
             window,
+            toolbar,
+            header,
+            search_button,
+            info_button,
+            return_button,
+            detail,
+            pointer_y: Cell::new(0.0),
+            last_slide: Cell::new(None),
             title,
             stack,
             holder,
@@ -268,6 +327,47 @@ impl ReaderWindow {
         });
 
         let weak = Rc::downgrade(inner);
+        inner.search_button.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.start_search();
+            }
+        });
+        let weak = Rc::downgrade(inner);
+        inner.info_button.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.show_info();
+            }
+        });
+        let weak = Rc::downgrade(inner);
+        inner.return_button.connect_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else { return };
+            let back = inner.current.borrow_mut().as_mut().and_then(|c| {
+                let to = c.history.pop()?;
+                Some((c.reader.clone(), to, c.history.is_empty()))
+            });
+            if let Some((reader, to, empty)) = back {
+                inner.return_button.set_visible(!empty);
+                reader.go_to(&to);
+            }
+        });
+        let weak = Rc::downgrade(inner);
+        inner.split.connect_show_sidebar_notify(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.update_bars();
+            }
+        });
+        let motion = gtk::EventControllerMotion::new();
+        motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(inner);
+        motion.connect_motion(move |_, _, y| {
+            if let Some(inner) = weak.upgrade() {
+                inner.pointer_y.set(y);
+                inner.update_bars();
+            }
+        });
+        inner.window.add_controller(motion);
+
+        let weak = Rc::downgrade(inner);
         prev.connect_clicked(move |_| {
             if let Some(reader) = weak.upgrade().and_then(|i| i.reader()) {
                 reader.prev();
@@ -282,8 +382,19 @@ impl ReaderWindow {
         // `change-value` chỉ phát khi người dùng kéo, không phát khi app tự đặt giá trị.
         let weak = Rc::downgrade(inner);
         inner.progress.connect_change_value(move |_, _, value| {
-            if let Some(reader) = weak.upgrade().and_then(|i| i.reader()) {
-                reader.go_to_fraction(value);
+            if let Some(inner) = weak.upgrade() {
+                // Một lần kéo phát rất nhiều tín hiệu: chỉ nhớ chỗ trước khi bắt đầu kéo.
+                let now = Instant::now();
+                let dragging = inner
+                    .last_slide
+                    .replace(Some(now))
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1500));
+                if !dragging {
+                    inner.leave_place();
+                }
+                if let Some(reader) = inner.reader() {
+                    reader.go_to_fraction(value);
+                }
             }
             glib::Propagation::Proceed
         });
@@ -291,11 +402,25 @@ impl ReaderWindow {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(inner);
-        keys.connect_key_pressed(move |_, key, _, _| {
+        keys.connect_key_pressed(move |_, key, _, state| {
             let Some(inner) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
             // Đang có hộp thoại hay bảng "Aa" thì không giành phím.
+            if key == gdk::Key::f
+                && state.contains(gdk::ModifierType::CONTROL_MASK)
+                && inner.reader().is_some()
+                && inner.window.visible_dialog().is_none()
+            {
+                inner.start_search();
+                return glib::Propagation::Stop;
+            }
+            // Đang gõ trong một ô chữ thì phím mũi tên thuộc về ô đó.
+            let typing = gtk::prelude::GtkWindowExt::focus(&inner.window)
+                .is_some_and(|w| w.is::<gtk::Text>() || w.is::<gtk::TextView>());
+            if typing {
+                return glib::Propagation::Proceed;
+            }
             let panel_open = inner.appearance_button.popover().is_some_and(|p| p.is_visible());
             if panel_open || inner.marks_ui.is_open() || inner.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
@@ -430,6 +555,12 @@ impl ReaderWindow {
         inner.sidebar.reset_filter();
         inner.sidebar.set_notes(&Notes::default());
         inner.split.set_show_sidebar(false);
+        inner.sidebar.reset_search();
+        inner.return_button.set_visible(false);
+        inner.search_button.set_visible(true);
+        inner.info_button.set_visible(true);
+        inner.detail.set_label("");
+        inner.progress.clear_marks();
         inner.back_button.set_visible(true);
         inner.contents_button.set_visible(true);
         inner.bookmark_button.set_visible(true);
@@ -456,14 +587,38 @@ impl ReaderWindow {
             chapter: None,
             notes: None,
             selected: None,
+            history: History::default(),
+            info: Vec::new(),
         }));
         inner.load_notes(path, session);
+        // Cho người đọc thấy thanh công cụ một lúc rồi mới ẩn.
+        inner.pointer_y.set(0.0);
+        inner.update_bars();
+        let weak = Rc::downgrade(inner);
+        glib::timeout_add_local_once(Duration::from_secs(3), move || {
+            if let Some(inner) = weak.upgrade()
+                && inner.session.get() == session
+                && inner.pointer_y.get() == 0.0
+            {
+                inner.pointer_y.set(f64::MAX / 2.0);
+                inner.update_bars();
+            }
+        });
     }
 
     fn on_event(&self, book: &Path, format: Format, event: ReaderEvent) {
         let inner = &self.inner;
         match event {
-            ReaderEvent::Ready { title, author, cover_png, toc } => {
+            ReaderEvent::Ready { title, author, cover_png, toc, ticks, info } => {
+                // Quá nhiều vạch thì thanh tiến độ thành một dải đặc.
+                if ticks.len() <= 100 {
+                    for tick in ticks {
+                        inner.progress.add_mark(tick, gtk::PositionType::Top, None);
+                    }
+                }
+                if let Some(current) = inner.current.borrow_mut().as_mut() {
+                    current.info = info;
+                }
                 inner.sidebar.set_contents(&toc);
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -486,7 +641,8 @@ impl ReaderWindow {
                 }
                 inner.save_library();
             }
-            ReaderEvent::Relocated { location, fraction, chapter } => {
+            ReaderEvent::Relocated { location, fraction, chapter, detail } => {
+                inner.detail.set_label(&detail);
                 inner.relocated(book, location, fraction, chapter);
             }
             ReaderEvent::PasswordNeeded => self.ask_password(book, format),
@@ -500,6 +656,9 @@ impl ReaderWindow {
                 inner.marks_ui.selection(at, &text, can_mark);
             }
             ReaderEvent::SelectionCleared => inner.marks_ui.close_selection(),
+            ReaderEvent::SearchResults { query, hits, done } => {
+                inner.sidebar.add_hits(&query, &hits, done);
+            }
             ReaderEvent::HighlightClicked { id, at } => inner.edit_mark(id, at),
             ReaderEvent::Failed(e) => {
                 inner.show_library();
@@ -555,11 +714,16 @@ impl Inner {
             self.bookmark_button.upcast_ref(),
             self.appearance_button.upcast_ref(),
             self.bottom.upcast_ref(),
+            self.search_button.upcast_ref(),
+            self.info_button.upcast_ref(),
+            self.return_button.upcast_ref(),
         ] {
             widget.set_visible(false);
         }
         self.title.set_title("Readbok");
         self.title.set_subtitle("");
+        self.detail.set_label("");
+        self.update_bars();
         let library = self.library.borrow();
         self.shelf
             .show(&library.recent(), |name| self.store.cover_path(name));
@@ -621,6 +785,69 @@ impl Inner {
         if let Err(e) = self.store.save_library(&self.library.borrow()) {
             eprintln!("Không lưu được thư viện: {e}");
         }
+    }
+
+    /// Nhớ chỗ đang đọc trước khi nhảy đi.
+    fn leave_place(&self) {
+        let mut current = self.current.borrow_mut();
+        let Some(current) = current.as_mut() else { return };
+        if let Some((location, _)) = &current.at {
+            current.history.push(location.clone());
+            self.return_button.set_visible(true);
+        }
+    }
+
+    fn start_search(&self) {
+        self.split.set_show_sidebar(true);
+        self.sidebar.focus_search();
+    }
+
+    fn show_info(&self) {
+        let Some((path, mut lines)) = self.current.borrow().as_ref().map(|c| {
+            (c.path.clone(), c.info.clone())
+        }) else {
+            return;
+        };
+        if let Some(book) = self.library.borrow().find(&path) {
+            lines.insert(0, ("Tên".to_string(), book.title.clone()));
+            if let Some(author) = &book.author {
+                lines.insert(1, ("Tác giả".to_string(), author.clone()));
+            }
+        }
+        let format = path.extension().unwrap_or_default().to_string_lossy().to_uppercase();
+        lines.push(("Định dạng".to_string(), format));
+        if let Ok(file) = std::fs::metadata(&path) {
+            let size = glib::format_size(file.len()).to_string();
+            lines.push(("Dung lượng".to_string(), size));
+        }
+        lines.push(("Đường dẫn".to_string(), path.display().to_string()));
+        let body = lines
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.alert("Thông tin sách", &body);
+    }
+
+    /// Ẩn hoặc hiện thanh trên và dưới.
+    fn update_bars(&self) {
+        let reading = self.current.borrow().is_some();
+        let autohide = reading && self.settings.borrow().appearance.autohide;
+        // Thanh nổi đè lên trang, để ẩn hiện không làm sách dàn trang lại.
+        self.toolbar.set_extend_content_to_top_edge(autohide);
+        self.toolbar.set_extend_content_to_bottom_edge(autohide);
+        let pinned = !autohide
+            || self.split.shows_sidebar()
+            || self.marks_ui.is_open()
+            || self.appearance_button.popover().is_some_and(|p| p.is_visible());
+        let show = bars_visible(self.pointer_y.get(), f64::from(self.window.height()), pinned);
+        self.toolbar.set_reveal_top_bars(show);
+        self.toolbar.set_reveal_bottom_bars(show);
+        // Thanh bên không được nằm dưới thanh đang đè lên.
+        let margin = |bar_height: i32| if autohide { bar_height } else { 0 };
+        let sidebar = self.sidebar.widget();
+        sidebar.set_margin_top(margin(self.header.height()));
+        sidebar.set_margin_bottom(margin(self.toolbar.bottom_bar_height()));
     }
 
     /// Đọc file để lấy mã sách ở luồng phụ, rồi nạp ghi chú.
@@ -764,6 +991,7 @@ impl Inner {
 
     fn appearance_changed(self: &Rc<Self>, a: &Appearance) {
         self.paint();
+        self.update_bars();
         if let Some(reader) = self.reader() {
             reader.apply(a);
         }

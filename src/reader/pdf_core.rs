@@ -65,6 +65,24 @@ impl PdfDoc {
         self.doc.author().map(String::from).filter(|a| !a.trim().is_empty())
     }
 
+    /// Thông tin để hiện trong hộp "Thông tin sách".
+    pub fn info(&self) -> Vec<(String, String)> {
+        let fields = [
+            ("Chủ đề", self.doc.subject()),
+            ("Từ khóa", self.doc.keywords()),
+            ("Tạo bằng", self.doc.creator()),
+        ];
+        let mut info: Vec<(String, String)> = fields
+            .into_iter()
+            .filter_map(|(name, value)| {
+                let value = value.map(String::from).filter(|v| !v.trim().is_empty())?;
+                Some((name.to_string(), value))
+            })
+            .collect();
+        info.push(("Số trang".to_string(), self.pages().to_string()));
+        info
+    }
+
     pub fn toc(&self) -> Vec<TocEntry> {
         // SAFETY: con trỏ document còn sống suốt lời gọi. Hàm trả NULL khi sách không
         // có mục lục, điều mà `poppler::IndexIter::new` của binding không xử lý được.
@@ -228,6 +246,34 @@ impl PdfDoc {
         (!rects.is_empty()).then_some((text, rects))
     }
 
+    /// Các chỗ có `query` trên một trang: đoạn chữ xung quanh và khung của nó (gốc trên-trái).
+    pub fn find(&self, page: u32, query: &str) -> Vec<(String, Vec<PdfRect>)> {
+        let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
+        let Some(page) = i32::try_from(page).ok().and_then(|p| self.doc.page(p)) else {
+            return Vec::new();
+        };
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let (_, height) = page.size();
+        let text = page.text().map(String::from).unwrap_or_default();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut excerpts = excerpts(&text, &query).into_iter();
+        page.find_text(&query)
+            .into_iter()
+            .map(|r| {
+                // Poppler trả khung tìm kiếm theo gốc dưới-trái của PDF.
+                let rect = PdfRect {
+                    x: r.x1(),
+                    y: height - r.y2(),
+                    width: r.x2() - r.x1(),
+                    height: r.y2() - r.y1(),
+                };
+                (excerpts.next().unwrap_or_else(|| query.clone()), vec![rect])
+            })
+            .collect()
+    }
+
     pub fn render_or_placeholder(
         &self,
         page: u32,
@@ -265,6 +311,27 @@ fn placeholder(view_w: i32, view_h: i32, recolor: Option<&Palette>) -> Result<Pa
     }
     // Trang thay thế không có chữ để chọn hay vẽ đè.
     Ok(PageImage { width, height, stride, data, scale: 0.0 })
+}
+
+/// Khoảng 30 chữ cái mỗi bên của từng chỗ khớp.
+fn excerpts(text: &str, query: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let lower = |c: &char| c.to_lowercase().next().unwrap_or(*c);
+    let folded: Vec<char> = chars.iter().map(lower).collect();
+    let needle: Vec<char> = query.chars().map(|c| lower(&c)).collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    folded
+        .windows(needle.len())
+        .enumerate()
+        .filter(|(_, window)| *window == needle)
+        .map(|(at, _)| {
+            let from = at.saturating_sub(30);
+            let to = (at + needle.len() + 30).min(chars.len());
+            chars[from..to].iter().collect::<String>().trim().to_string()
+        })
+        .collect()
 }
 
 pub fn clamp_page(page: u32, pages: u32) -> u32 {
@@ -478,5 +545,19 @@ mod tests {
         assert_eq!(doc.select(0, (30.0, 46.0), (30.5, 46.0)), None);
         assert_eq!(doc.select(1, (0.0, 0.0), (199.0, 399.0)), None);
         assert_eq!(doc.select(99, (0.0, 0.0), (199.0, 399.0)), None);
+    }
+
+    #[test]
+    fn find_returns_each_hit_with_rects_and_context() {
+        let (_d, p) = text_sample();
+        let hits = open(&p).find(0, "LINE");
+        assert_eq!(hits.len(), 1);
+        let (excerpt, rects) = &hits[0];
+        assert!(excerpt.contains("second line"), "{excerpt}");
+        // Gốc tọa độ ở góc trên: dòng thứ hai có đường chân ở y = 90.
+        let r = rects[0];
+        assert!(r.y < 90.0 && r.y + r.height > 86.0 && r.x > 20.0, "{r:?}");
+        assert!(open(&p).find(1, "line").is_empty());
+        assert!(open(&p).find(0, "  ").is_empty());
     }
 }

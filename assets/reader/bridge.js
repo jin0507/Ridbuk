@@ -1,6 +1,7 @@
 // Cầu nối giữa app Rust và foliate-js.
 import './vendor/foliate-js/view.js'
 import { Overlayer } from './vendor/foliate-js/overlayer.js'
+import { findMatches, joinPieces } from './search-text.js'
 
 const send = message => webkit.messageHandlers.readbok.postMessage(JSON.stringify(message))
 const fail = error => send({ type: 'error', message: String(error?.message ?? error) })
@@ -70,10 +71,65 @@ const setHighlights = list => {
     if (view?.renderer) drawMarks()
 }
 
+// Toàn bộ chữ của một chương, kèm chỗ bắt đầu của từng nút chữ.
+const textOf = doc => {
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
+        acceptNode: node => node.parentElement?.closest('script, style')
+            ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    })
+    const nodes = []
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node)
+    const block = node => node.parentElement
+        .closest('p, li, h1, h2, h3, h4, h5, h6, div, blockquote, td, th, dt, dd, pre') ?? doc.body
+    const { all, starts } = joinPieces(nodes.map(node => [node.nodeValue, block(node)]))
+    const at = offset => {
+        let i = starts.length - 1
+        while (i > 0 && starts[i] > offset) i--
+        return [nodes[i], offset - starts[i]]
+    }
+    return { all, at }
+}
+
+// Đổi số mỗi lần tìm, để lần tìm cũ tự dừng.
+let searching = 0
+const MAX_HITS = 500
+
+const search = async query => {
+    const id = ++searching
+    // Kết quả không bắt đầu hay kết thúc bằng khoảng trắng nối đoạn.
+    const needle = query.trim()
+    if (!query.trim() || !view?.book) return
+    let count = 0
+    for (const [index, section] of view.book.sections.entries()) {
+        if (!section.createDocument) continue
+        const doc = await section.createDocument()
+        if (id !== searching) return
+        if (!doc.body) continue
+        const { all, at } = textOf(doc)
+        const hits = findMatches(all, needle).slice(0, MAX_HITS - count).map(([from, to]) => {
+            const range = doc.createRange()
+            range.setStart(...at(from))
+            // Điểm cuối nằm sau ký tự cuối, cùng nút với ký tự đó.
+            const [node, offset] = at(to - 1)
+            range.setEnd(node, offset + 1)
+            return {
+                cfi: view.getCFI(index, range),
+                excerpt: all.slice(Math.max(0, from - 30), to + 30).replace(/\s+/g, ' '),
+                label: view.getProgressOf(index, range).tocItem?.label?.trim() ?? '',
+            }
+        })
+        count += hits.length
+        if (hits.length) send({ type: 'search', query, hits, done: false })
+        if (count >= MAX_HITS) break
+    }
+    send({ type: 'search', query, hits: [], done: true })
+}
+
 const applyOptions = () => {
     const { renderer } = view
     if (!renderer) return
-    renderer.setAttribute('flow', 'paginated')
+    renderer.setAttribute('flow', options.scrolled ? 'scrolled' : 'paginated')
+    renderer.setAttribute('max-inline-size', `${options.maxWidth}px`)
     // foliate: `margin` là lề trên dưới (px), `gap` là lề trái phải (% bề rộng).
     renderer.setAttribute('margin', `${options.margin}px`)
     const gap = Math.min(25, options.margin * 100 / Math.max(1, view.clientWidth))
@@ -87,6 +143,8 @@ const applyOptions = () => {
 // Lăn chuột để lật trang.
 let lastWheel = 0
 const onWheel = event => {
+    // Chế độ cuộn thì để trang tự cuộn.
+    if (options.scrolled) return
     const now = Date.now()
     if (now - lastWheel < 250 || Math.abs(event.deltaY) < 1) return
     lastWheel = now
@@ -106,6 +164,8 @@ const open = async args => {
         cfi: detail.cfi,
         fraction: detail.fraction ?? 0,
         chapter: detail.tocItem?.label?.trim() ?? null,
+        location: detail.location ?? null,
+        time: detail.time ?? null,
     }))
     view.addEventListener('external-link', event => event.preventDefault())
     view.addEventListener('load', ({ detail }) => {
@@ -133,6 +193,13 @@ const open = async args => {
         author: text(metadata?.author),
         cover: cover ? await base64(cover) : null,
         toc: toc(view.book.toc),
+        ticks: view.getSectionFractions(),
+        info: [
+            ['Nhà xuất bản', text(metadata?.publisher)],
+            ['Ngôn ngữ', text(metadata?.language)],
+            ['Xuất bản', text(metadata?.published)],
+            ['Chủ đề', text(metadata?.subject)],
+        ].filter(([, value]) => value),
     })
     applyOptions()
     // Sách bị thay bằng bản ngắn hơn: vị trí cũ không còn thì mở từ đầu, không để trang trắng.
@@ -151,6 +218,8 @@ globalThis.readbok = {
     goTo: target => { view?.goTo(target) },
     goToFraction: fraction => { view?.goToFraction(fraction) },
     setHighlights,
+    search: query => { search(query).catch(console.error) },
+    showMatch: cfi => { view?.select(cfi) },
     clearSelection: () => {
         for (const { doc } of view?.renderer?.getContents() ?? []) doc.getSelection().removeAllRanges()
     },

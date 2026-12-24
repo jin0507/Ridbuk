@@ -12,8 +12,9 @@ use serde::Deserialize;
 use serde_json::json;
 use webkit6::prelude::*;
 
+use crate::nav::position_label;
 use crate::notes::{Anchor, Highlight, Mark};
-use crate::reader::{ScreenRect, Location, OpenError, Reader, ReaderEvent, TocEntry};
+use crate::reader::{Hit, ScreenRect, Location, OpenError, Reader, ReaderEvent, TocEntry};
 use crate::theme::{Appearance, epub_css, palette};
 
 static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
@@ -38,11 +39,24 @@ enum Message {
         cover: Option<String>,
         #[serde(default)]
         toc: Vec<TocMessage>,
+        #[serde(default)]
+        ticks: Vec<f64>,
+        #[serde(default)]
+        info: Vec<(String, String)>,
     },
     Relocate {
         cfi: String,
         fraction: f64,
         chapter: Option<String>,
+        #[serde(default)]
+        location: Option<LocMessage>,
+        #[serde(default)]
+        time: Option<TimeMessage>,
+    },
+    Search {
+        query: String,
+        hits: Vec<HitMessage>,
+        done: bool,
     },
     Error {
         message: String,
@@ -57,6 +71,25 @@ enum Message {
         id: u64,
         rect: RectMessage,
     },
+}
+
+#[derive(Deserialize)]
+struct LocMessage {
+    current: u32,
+    total: u32,
+}
+
+#[derive(Deserialize)]
+struct TimeMessage {
+    section: Option<f64>,
+    total: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct HitMessage {
+    cfi: String,
+    excerpt: String,
+    label: String,
 }
 
 /// Trang web gửi tọa độ số thực.
@@ -93,16 +126,39 @@ fn toc(entries: Vec<TocMessage>) -> Vec<TocEntry> {
 /// Đọc một tin nhắn từ trang sách. Trả `None` nếu không hiểu được.
 pub fn parse_message(json: &str) -> Option<ReaderEvent> {
     Some(match serde_json::from_str(json).ok()? {
-        Message::Ready { title, author, cover, toc: entries } => ReaderEvent::Ready {
+        Message::Ready { title, author, cover, toc: entries, ticks, info } => ReaderEvent::Ready {
             title,
             author,
             cover_png: cover.and_then(|c| base64::engine::general_purpose::STANDARD.decode(c).ok()),
             toc: toc(entries),
+            ticks,
+            info,
         },
-        Message::Relocate { cfi, fraction, chapter } => ReaderEvent::Relocated {
+        Message::Relocate { cfi, fraction, chapter, location, time } => ReaderEvent::Relocated {
             location: Location::Epub(cfi),
             fraction: fraction.clamp(0.0, 1.0),
             chapter,
+            detail: match (location, time) {
+                (Some(at), Some(time)) => position_label(
+                    at.current,
+                    at.total,
+                    time.section.unwrap_or(0.0),
+                    time.total.unwrap_or(0.0),
+                ),
+                _ => String::new(),
+            },
+        },
+        Message::Search { query, hits, done } => ReaderEvent::SearchResults {
+            query,
+            hits: hits
+                .into_iter()
+                .map(|h| Hit {
+                    anchor: Anchor::Epub(h.cfi),
+                    excerpt: h.excerpt.trim().to_string(),
+                    label: h.label,
+                })
+                .collect(),
+            done,
         },
         Message::Error { message } => ReaderEvent::Failed(OpenError::Damaged(message)),
         Message::Selected { cfi, text, rect } if !text.trim().is_empty() => ReaderEvent::Selected {
@@ -136,7 +192,7 @@ fn payload(items: &[Highlight]) -> serde_json::Value {
 
 /// Phần cài đặt mà trang sách cần.
 fn options(a: &Appearance) -> serde_json::Value {
-    json!({ "css": epub_css(a), "margin": a.margin, "columns": a.columns, "dark": palette(&a.theme).dark })
+    json!({ "css": epub_css(a), "margin": a.margin, "columns": a.columns, "dark": palette(&a.theme).dark, "scrolled": a.scrolled, "maxWidth": a.max_width })
 }
 
 /// File của app và cuốn sách đang mở, phục vụ qua `readbok://app/`.
@@ -340,6 +396,16 @@ impl Reader for EpubReader {
         self.inner.call("clearSelection", &json!(null));
     }
 
+    fn search(&self, query: &str) {
+        self.inner.call("search", &json!(query));
+    }
+
+    fn show_hit(&self, anchor: &Anchor) {
+        if let Anchor::Epub(cfi) = anchor {
+            self.inner.call("showMatch", &json!(cfi));
+        }
+    }
+
     fn apply(&self, a: &Appearance) {
         self.inner.appearance.replace(a.clone());
         self.inner.call("apply", &options(a));
@@ -354,7 +420,7 @@ mod tests {
     fn ready_with_nested_toc() {
         let json = r#"{"type":"ready","title":"Sách","author":null,"cover":"cG5n",
             "toc":[{"label":" Phần 1 ","target":"a.xhtml","children":[{"label":"Chương","target":"b.xhtml","children":[]}]}]}"#;
-        let Some(ReaderEvent::Ready { title, author, cover_png, toc }) = parse_message(json) else {
+        let Some(ReaderEvent::Ready { title, author, cover_png, toc, .. }) = parse_message(json) else {
             panic!("không phải ready");
         };
         assert_eq!((title.as_deref(), author), (Some("Sách"), None));
@@ -372,6 +438,7 @@ mod tests {
                 location: Location::Epub("epubcfi(/6/2)".into()),
                 fraction: 1.0,
                 chapter: Some("Chương 2".into()),
+                detail: String::new(),
             })
         );
     }
@@ -389,6 +456,28 @@ mod tests {
         for junk in ["", "{}", "[1]", r#"{"type":"boot"}"#, r#"{"type":"relocate"}"#] {
             assert_eq!(parse_message(junk), None, "{junk}");
         }
+    }
+
+    #[test]
+    fn relocate_reports_position_and_time_left() {
+        let json = r#"{"type":"relocate","cfi":"c","fraction":0.2,"chapter":null,"location":{"current":2,"total":14},"time":{"section":3.5,"total":12}}"#;
+        let Some(ReaderEvent::Relocated { detail, .. }) = parse_message(json) else {
+            panic!("không đọc được");
+        };
+        assert_eq!(detail, "Vị trí 3/14 · còn 4 phút trong chương, 12 phút cả sách");
+    }
+
+    #[test]
+    fn search_results_become_hits() {
+        let json = r#"{"type":"search","query":"giấy","hits":[{"cfi":"c1","excerpt":" trang giấy ","label":"Chương 1"}],"done":true}"#;
+        assert_eq!(
+            parse_message(json),
+            Some(ReaderEvent::SearchResults {
+                query: "giấy".into(),
+                hits: vec![Hit { anchor: Anchor::Epub("c1".into()), excerpt: "trang giấy".into(), label: "Chương 1".into() }],
+                done: true,
+            })
+        );
     }
 
     #[test]

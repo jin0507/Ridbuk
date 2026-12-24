@@ -1,4 +1,4 @@
-//! Thanh bên: mục lục, ghi chú và đánh dấu trang.
+//! Thanh bên: tìm trong sách, mục lục, ghi chú và đánh dấu trang.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,12 +9,13 @@ use gtk4 as gtk;
 use libadwaita as adw;
 
 use crate::notes::{Anchor, Highlight, Notes};
-use crate::reader::{Location, TocEntry};
+use crate::reader::{Hit, Location, TocEntry};
 use crate::store::Bookmark;
 use crate::ui::selection::symbol;
 
 type OnLocation = Rc<dyn Fn(Location)>;
 type OnId = Rc<dyn Fn(u64)>;
+type OnHit = Rc<dyn Fn(Anchor)>;
 
 /// Tab "Ghi chú": giữ bản sao để lọc mà không cần hỏi lại cửa sổ.
 struct NoteList {
@@ -118,6 +119,10 @@ impl NoteList {
 
 pub struct Sidebar {
     root: gtk::Box,
+    search: gtk::SearchEntry,
+    status: gtk::Label,
+    hits: gtk::ListBox,
+    on_hit: OnHit,
     contents: gtk::ListBox,
     bookmarks: gtk::ListBox,
     notes: Rc<NoteList>,
@@ -159,6 +164,8 @@ impl Sidebar {
         on_go: impl Fn(Location) + 'static,
         on_delete: impl Fn(Location) + 'static,
         on_delete_note: impl Fn(u64) + 'static,
+        on_search: impl Fn(String) + 'static,
+        on_hit: impl Fn(Anchor) + 'static,
     ) -> Sidebar {
         let on_go: OnLocation = Rc::new(on_go);
         let contents = list("Sách này không có mục lục");
@@ -223,12 +230,49 @@ impl Sidebar {
             .margin_start(4)
             .margin_end(4)
             .build();
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text("Tìm trong sách…")
+            .margin_start(8)
+            .margin_end(8)
+            .margin_top(8)
+            .margin_bottom(4)
+            .build();
+        search.connect_stop_search(|entry| entry.set_text(""));
+        let status = gtk::Label::new(None);
+        status.add_css_class("dim-label");
+        let hits = gtk::ListBox::new();
+        hits.set_selection_mode(gtk::SelectionMode::None);
+        let found = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        found.set_visible(false);
+        found.append(&status);
+        found.append(&scrolled(hits.upcast_ref()));
+        // Đang có chữ trong ô tìm thì danh sách kết quả thay chỗ ba tab.
+        let tabs = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        tabs.append(&pages);
+        tabs.append(&switcher);
+        {
+            let (tabs, found, hits, status) = (tabs.clone(), found.clone(), hits.clone(), status.clone());
+            search.connect_search_changed(move |entry| {
+                let query = entry.text().to_string();
+                let searching = !query.trim().is_empty();
+                tabs.set_visible(!searching);
+                found.set_visible(searching);
+                clear(&hits);
+                status.set_label(if searching { "Đang tìm…" } else { "" });
+                on_search(query);
+            });
+        }
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("book-sidebar");
-        root.append(&pages);
-        root.append(&switcher);
+        root.append(&search);
+        root.append(&found);
+        root.append(&tabs);
         Sidebar {
             root,
+            search,
+            status,
+            hits,
+            on_hit: Rc::new(on_hit),
             contents,
             bookmarks,
             notes,
@@ -239,6 +283,48 @@ impl Sidebar {
 
     pub fn widget(&self) -> &gtk::Box {
         &self.root
+    }
+
+    pub fn focus_search(&self) {
+        self.search.grab_focus();
+    }
+
+    pub fn reset_search(&self) {
+        self.search.set_text("");
+    }
+
+    /// Thêm một đợt kết quả, nếu ô tìm vẫn còn đúng chữ đó.
+    pub fn add_hits(&self, query: &str, hits: &[Hit], done: bool) {
+        if query != self.search.text() {
+            return;
+        }
+        for hit in hits {
+            let text = |value: &str| {
+                gtk::Label::builder()
+                    .label(value)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .wrap_mode(pango::WrapMode::WordChar)
+                    .build()
+            };
+            let place = text(&hit.label);
+            place.add_css_class("dim-label");
+            place.add_css_class("caption");
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            content.append(&place);
+            content.append(&text(&hit.excerpt));
+            let button = gtk::Button::builder().child(&content).build();
+            button.add_css_class("flat");
+            let (go, anchor) = (self.on_hit.clone(), hit.anchor.clone());
+            button.connect_clicked(move |_| go(anchor.clone()));
+            self.hits.append(&button);
+        }
+        let mut count = 0;
+        while self.hits.row_at_index(count).is_some() {
+            count += 1;
+        }
+        let more = if done { "" } else { " (đang tìm…)" };
+        self.status.set_label(&format!("{count} kết quả{more}"));
     }
 
     pub fn set_notes(&self, notes: &Notes) {

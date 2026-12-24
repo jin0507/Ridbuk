@@ -123,6 +123,13 @@ pub struct Appearance {
     pub columns: u8,
     pub pdf_zoom: PdfZoom,
     pub pdf_keep_colors: bool,
+    /// EPUB: cuộn thay vì lật trang.
+    pub scrolled: bool,
+    pub hyphenate: bool,
+    /// EPUB: bề rộng tối đa của một cột chữ (px).
+    pub max_width: u32,
+    /// Ẩn thanh trên và dưới khi đang đọc.
+    pub autohide: bool,
 }
 
 impl Default for Appearance {
@@ -137,6 +144,10 @@ impl Default for Appearance {
             columns: 2,
             pdf_zoom: PdfZoom::FitWidth,
             pdf_keep_colors: false,
+            scrolled: false,
+            hyphenate: true,
+            max_width: 720,
+            autohide: true,
         }
     }
 }
@@ -156,6 +167,7 @@ impl Appearance {
             line_height: fix(self.line_height, 1.0, 2.4, d.line_height),
             margin: self.margin.min(120),
             columns: self.columns.clamp(1, 2),
+            max_width: self.max_width.clamp(400, 1400),
             ..self
         }
     }
@@ -169,12 +181,14 @@ pub fn epub_css(a: &Appearance) -> String {
         format!("body, p, li, blockquote, dd, div, span {{ font-family: \"{safe}\" !important; }}\n")
     });
     let align = if a.justify { "p, li, blockquote, dd { text-align: justify; }\n" } else { "" };
+    let hyphens = if a.hyphenate { "auto" } else { "manual" };
+    let hyphens = format!("p, li, blockquote, dd {{ hyphens: {hyphens}; -webkit-hyphens: {hyphens}; }}\n");
     format!(
         "html, body {{ background: {bg} !important; color: {fg} !important; }}\n\
          body * {{ background-color: transparent !important; color: {fg} !important; }}\n\
          html {{ font-size: {size}px; }}\n\
          p, li, blockquote, dd {{ line-height: {lh} !important; }}\n\
-         {align}{family}",
+         {align}{hyphens}{family}",
         size = a.font_size,
         lh = a.line_height,
         family = family.unwrap_or_default(),
@@ -270,6 +284,20 @@ mod tests {
             ..Appearance::default()
         };
         assert!(epub_css(&a).contains("font-family: \"x; } body { display:none\""));
+    }
+
+    #[test]
+    fn hyphenation_is_on_by_default_and_can_be_turned_off() {
+        let on = epub_css(&Appearance::default());
+        assert!(on.contains("hyphens: auto"));
+        let off = epub_css(&Appearance { hyphenate: false, ..Appearance::default() });
+        assert!(off.contains("hyphens: manual") && !off.contains("hyphens: auto"));
+    }
+
+    #[test]
+    fn column_width_is_limited() {
+        let wide = |max_width| Appearance { max_width, ..Appearance::default() }.clamped().max_width;
+        assert_eq!((wide(1), wide(720), wide(9999)), (400, 720, 1400));
     }
 
     #[test]

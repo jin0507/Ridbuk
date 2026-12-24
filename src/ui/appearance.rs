@@ -16,7 +16,7 @@ pub fn theme_css(p: &Palette) -> String {
     format!(
         "window.readbok, window.readbok headerbar, window.readbok .bottom-bar, window.readbok .book-sidebar {{ background-color: {}; color: {}; }}\n\
          window.readbok .book-sidebar list {{ background-color: transparent; }}\n\
-         window.readbok .book-sidebar .card button {{ font-weight: normal; }}",
+         window.readbok .book-sidebar .card button, window.readbok .book-sidebar list button {{ font-weight: normal; }}",
         p.bg.hex(),
         p.fg.hex()
     )
@@ -238,11 +238,29 @@ impl AppearancePanel {
             c.change(|_| {});
         });
 
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        // Tab thứ hai: kiểu chữ và bố cục trang.
+        let layout = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let autohide = gtk::CheckButton::with_label("Tự ẩn thanh công cụ khi đọc");
+        autohide.set_active(now.autohide);
+        let c = controls.clone();
+        autohide.connect_toggled(move |b| c.change(|a| a.autohide = b.is_active()));
         match format {
-            Format::Epub => epub_rows(&content, &controls, &now),
-            Format::Pdf => pdf_rows(&content, &controls, &now),
+            Format::Epub => epub_rows(&layout, &controls, &now),
+            Format::Pdf => pdf_rows(&layout, &controls, &now),
         }
+        layout.append(&autohide);
+
+        let pages = gtk::Stack::new();
+        pages.set_vhomogeneous(false);
+        pages.add_titled(&content, Some("colours"), "Màu");
+        pages.add_titled(&layout, Some("page"), "Trang");
+        let switcher = gtk::StackSwitcher::builder()
+            .stack(&pages)
+            .halign(gtk::Align::Center)
+            .build();
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        body.append(&switcher);
+        body.append(&pages);
 
         controls.list_saved();
         controls.sync();
@@ -251,7 +269,7 @@ impl AppearancePanel {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
             .max_content_height(560)
-            .child(&content)
+            .child(&body)
             .build();
         let popover = gtk::Popover::builder().child(&scroll).build();
         // Popover sống cùng `Controls`.
@@ -311,6 +329,23 @@ fn epub_rows(content: &gtk::Box, controls: &Rc<Controls>, now: &Appearance) {
     let c = controls.clone();
     columns.connect_value_changed(move |s| c.change(|a| a.columns = s.value_as_int() as u8));
     row(content, "Số cột", &columns);
+
+    let width = slider(400.0, 1400.0, 20.0, f64::from(now.max_width));
+    let c = controls.clone();
+    width.connect_value_changed(move |s| c.change(|a| a.max_width = s.value().round() as u32));
+    row(content, "Rộng cột", &width);
+
+    let hyphenate = gtk::CheckButton::with_label("Ngắt từ cuối dòng");
+    hyphenate.set_active(now.hyphenate);
+    let c = controls.clone();
+    hyphenate.connect_toggled(move |b| c.change(|a| a.hyphenate = b.is_active()));
+    content.append(&hyphenate);
+
+    let scrolled = gtk::CheckButton::with_label("Cuộn thay vì lật trang");
+    scrolled.set_active(now.scrolled);
+    let c = controls.clone();
+    scrolled.connect_toggled(move |b| c.change(|a| a.scrolled = b.is_active()));
+    content.append(&scrolled);
 }
 
 fn pdf_rows(content: &gtk::Box, controls: &Rc<Controls>, now: &Appearance) {

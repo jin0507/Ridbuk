@@ -55,6 +55,18 @@ pub struct TocEntry {
     pub children: Vec<TocEntry>,
 }
 
+/// Một chỗ tìm thấy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hit {
+    pub anchor: Anchor,
+    pub excerpt: String,
+    /// Tên chương hoặc "Trang N".
+    pub label: String,
+}
+
+/// Số kết quả tìm tối đa.
+pub const MAX_HITS: usize = 500;
+
 /// Vị trí trên màn hình, tính theo widget của trình đọc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct ScreenRect {
@@ -73,6 +85,12 @@ pub enum ReaderEvent {
         at: ScreenRect,
     },
     SelectionCleared,
+    /// Thêm một đợt kết quả cho lần tìm `query`.
+    SearchResults {
+        query: String,
+        hits: Vec<Hit>,
+        done: bool,
+    },
     /// Bấm vào một đoạn đã đánh dấu.
     HighlightClicked {
         id: u64,
@@ -83,11 +101,17 @@ pub enum ReaderEvent {
         author: Option<String>,
         cover_png: Option<Vec<u8>>,
         toc: Vec<TocEntry>,
+        /// Chỗ bắt đầu các phần (0..1), để vạch trên thanh tiến độ.
+        ticks: Vec<f64>,
+        /// Thông tin sách: (tên mục, giá trị).
+        info: Vec<(String, String)>,
     },
     Relocated {
         location: Location,
         fraction: f64,
         chapter: Option<String>,
+        /// Dòng chữ ở chân trang.
+        detail: String,
     },
     PasswordNeeded,
     Failed(OpenError),
@@ -106,6 +130,10 @@ pub trait Reader {
     /// Thay toàn bộ những đoạn đang được vẽ.
     fn set_highlights(&self, items: &[Highlight]);
     fn clear_selection(&self);
+    /// Tìm trong sách; kết quả về qua `SearchResults`. Chuỗi rỗng để dừng.
+    fn search(&self, query: &str);
+    /// Nhảy tới một kết quả và bôi chữ đó.
+    fn show_hit(&self, anchor: &Anchor);
 }
 
 /// Nhận dạng file theo nội dung và chặn sớm những file không mở được.

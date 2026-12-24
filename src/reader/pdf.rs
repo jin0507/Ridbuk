@@ -15,7 +15,7 @@ use gtk::prelude::*;
 use crate::reader::pdf_core::{PageImage, PdfDoc, PdfError, clamp_page, page_fraction};
 use crate::notes::{Anchor, Highlight, Mark, PdfRect};
 use crate::reader::pdf_marks::{bounds, draw, hit_test};
-use crate::reader::{Location, OpenError, Reader, ReaderEvent, ScreenRect, TocEntry};
+use crate::reader::{Hit, Location, MAX_HITS, OpenError, Reader, ReaderEvent, ScreenRect, TocEntry};
 use crate::theme::Rgb;
 use crate::theme::{Appearance, Palette, PdfZoom, palette};
 
@@ -53,6 +53,13 @@ enum Request {
         /// Đã thả chuột.
         done: bool,
     },
+    /// Tìm một đợt trang, bắt đầu từ `from`.
+    Search {
+        id: u64,
+        query: String,
+        from: u32,
+        found: usize,
+    },
 }
 
 struct Opened {
@@ -61,6 +68,7 @@ struct Opened {
     author: Option<String>,
     cover_png: Option<Vec<u8>>,
     toc: Vec<TocEntry>,
+    info: Vec<(String, String)>,
 }
 
 enum Response {
@@ -79,7 +87,17 @@ enum Response {
         found: Option<(String, Vec<PdfRect>)>,
         done: bool,
     },
+    Search {
+        id: u64,
+        query: String,
+        hits: Vec<Hit>,
+        /// Trang tìm tiếp, và số đã thấy.
+        next: Option<(u32, usize)>,
+    },
 }
+
+/// Số trang tìm trong một đợt.
+const SEARCH_BATCH: u32 = 10;
 
 /// Vòng lặp của luồng dựng trang. Luồng này sở hữu `PdfDoc` và tự kết thúc
 /// khi trình đọc bị hủy (kênh yêu cầu đóng).
@@ -88,6 +106,7 @@ fn worker(
     responses: async_channel::Sender<Response>,
     generation_now: Arc<AtomicU64>,
     drag_now: Arc<AtomicU64>,
+    search_now: Arc<AtomicU64>,
 ) {
     let mut doc: Option<PdfDoc> = None;
     for request in requests {
@@ -100,6 +119,7 @@ fn worker(
                         author: opened.author(),
                         cover_png: cover(&opened),
                         toc: opened.toc(),
+                        info: opened.info(),
                     };
                     doc = Some(opened);
                     info
@@ -128,6 +148,27 @@ fn worker(
                 }
                 let Some(doc) = &doc else { continue };
                 Response::Selection { drag, page, found: doc.select(page, from, to), done }
+            }
+            Request::Search { id, query, from, found } => {
+                if id != search_now.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let Some(doc) = &doc else { continue };
+                // Mỗi đợt vài trang, để lật trang không phải đợi tìm hết sách.
+                let end = from.saturating_add(SEARCH_BATCH).min(doc.pages());
+                let hits: Vec<Hit> = (from..end)
+                    .flat_map(|page| {
+                        doc.find(page, &query).into_iter().map(move |(excerpt, rects)| Hit {
+                            anchor: Anchor::Pdf { page, rects },
+                            excerpt,
+                            label: format!("Trang {}", page + 1),
+                        })
+                    })
+                    .take(MAX_HITS.saturating_sub(found))
+                    .collect();
+                let found = found + hits.len();
+                let next = (end < doc.pages() && found < MAX_HITS).then_some((end, found));
+                Response::Search { id, query, hits, next }
             }
         };
         if responses.send_blocking(response).is_err() {
@@ -183,6 +224,9 @@ struct Inner {
     selection: RefCell<Vec<PdfRect>>,
     /// Đánh số các lần kéo chuột, để bỏ kết quả cũ.
     drag: Arc<AtomicU64>,
+    search: Arc<AtomicU64>,
+    /// Vùng cần cuộn tới khi ảnh trang đã về.
+    scroll_to: Cell<Option<f64>>,
 }
 
 pub struct PdfReader {
@@ -213,7 +257,11 @@ impl PdfReader {
         let shared = generation.clone();
         let drag = Arc::new(AtomicU64::new(0));
         let shared_drag = drag.clone();
-        std::thread::spawn(move || worker(worker_requests, worker_responses, shared, shared_drag));
+        let search = Arc::new(AtomicU64::new(0));
+        let shared_search = search.clone();
+        std::thread::spawn(move || {
+            worker(worker_requests, worker_responses, shared, shared_drag, shared_search)
+        });
 
         let appearance = Appearance::default();
         let inner = Rc::new(Inner {
@@ -235,6 +283,8 @@ impl PdfReader {
             marks: RefCell::default(),
             selection: RefCell::default(),
             drag,
+            search,
+            scroll_to: Cell::new(None),
         });
 
         let weak = Rc::downgrade(&inner);
@@ -447,6 +497,11 @@ impl Inner {
         self.zoom.set(pixels / scale);
         self.shown.replace(Some(page));
         self.canvas.queue_draw();
+        if let Some(y) = self.scroll_to.take() {
+            let (scrolled, at) = (self.scrolled.clone(), (y * self.zoom.get() - 120.0).max(0.0));
+            // Đợi khung vẽ nhận kích thước mới rồi mới cuộn được.
+            glib::idle_add_local_once(move || scrolled.vadjustment().set_value(at));
+        }
     }
 
     fn show_page(&self, page: u32) {
@@ -469,6 +524,7 @@ impl Inner {
             location: Location::Pdf(page),
             fraction: page_fraction(page, pages),
             chapter: None,
+            detail: format!("Trang {}/{pages}", page + 1),
         });
     }
 
@@ -482,7 +538,18 @@ impl Inner {
                     Ok(info) => {
                         self.pages.set(info.pages);
                         self.page.set(clamp_page(self.start.get(), info.pages));
+                        let mut ticks: Vec<f64> = info
+                            .toc
+                            .iter()
+                            .filter_map(|entry| match entry.target {
+                                Location::Pdf(page) => Some(page_fraction(page, info.pages)),
+                                Location::Epub(_) => None,
+                            })
+                            .collect();
+                        ticks.dedup();
                         self.emit(ReaderEvent::Ready {
+                            ticks,
+                            info: info.info,
                             title: info.title,
                             author: info.author,
                             cover_png: info.cover_png,
@@ -511,6 +578,15 @@ impl Inner {
                     Err(e) if page == self.page.get() => self.emit(ReaderEvent::Failed(e)),
                     Err(_) => {}
                 }
+            }
+            Response::Search { id, query, hits, next } => {
+                if id != self.search.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Some((from, found)) = next {
+                    let _ = self.requests.send(Request::Search { id, query: query.clone(), from, found });
+                }
+                self.emit(ReaderEvent::SearchResults { query, hits, done: next.is_none() });
             }
             Response::Selection { drag, page, found, done } => {
                 if drag != self.drag.load(Ordering::Relaxed) || page != self.page.get() {
@@ -584,6 +660,28 @@ impl Reader for PdfReader {
 
     fn clear_selection(&self) {
         self.inner.drop_selection();
+    }
+
+    fn search(&self, query: &str) {
+        let inner = &self.inner;
+        let id = inner.search.fetch_add(1, Ordering::Relaxed) + 1;
+        if !query.trim().is_empty() {
+            let _ = inner.requests.send(Request::Search {
+                id,
+                query: query.to_string(),
+                from: 0,
+                found: 0,
+            });
+        }
+    }
+
+    fn show_hit(&self, anchor: &Anchor) {
+        let Anchor::Pdf { page, rects } = anchor else { return };
+        let inner = &self.inner;
+        inner.scroll_to.set(Some(bounds(rects).y));
+        inner.show_page(*page);
+        inner.selection.replace(rects.clone());
+        inner.show_current();
     }
 
     fn apply(&self, a: &Appearance) {

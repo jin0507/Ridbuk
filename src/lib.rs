@@ -1,3 +1,4 @@
+pub mod nav;
 pub mod notes;
 pub mod reader;
 pub mod store;

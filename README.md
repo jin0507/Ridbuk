@@ -17,6 +17,10 @@ sudo apt install libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libpoppler-g
 - Lật trang: ← → PageUp PageDown, nút ‹ ›, thanh kéo; EPUB lăn chuột được.
 - F11 toàn màn hình, Esc để thoát.
 - "Aa": màu giấy, độ vàng, độ sáng, màu tự chọn, theme riêng, kiểu chữ (EPUB), thu phóng (PDF).
+- Tìm trong sách: nút kính lúp hoặc Ctrl+F. Gõ đúng dấu; hoa thường như nhau.
+- Thanh trên và dưới tự ẩn khi đọc, rê chuột sát mép thì hiện. Tắt ở "Aa" → Trang.
+- Thanh tiến độ có vạch chia phần; nhảy đi đâu cũng có nút quay lại. ⓘ xem thông tin sách.
+- "Aa" → Trang: cuộn thay vì lật trang, ngắt từ, bề rộng cột (EPUB).
 - Đánh dấu và ghi chú: bôi đen chữ, bấm nút bút. Chọn màu hoặc kiểu gạch, gõ ghi chú (tự lưu). Bấm lại đoạn đã đánh dấu để sửa hay xóa.
 - Thanh bên có ba tab: Mục lục, Ghi chú (lọc được), Đánh dấu.
 - Ghi chú lưu ở `~/.local/share/readbok/notes/`, đi theo nội dung file: đổi tên hay chuyển chỗ sách vẫn còn. PDF bản scan không bôi đen được.
@@ -39,5 +43,6 @@ Chưa so sánh hiệu năng với Foliate.
 
 ```bash
 cargo test
+node --test tests/js/search.test.mjs
 cargo run --example make_samples   # tạo samples/sample.pdf và sample.epub
 ```

@@ -211,17 +211,37 @@ impl MarkUi {
             choice.connect_clicked(move |_| pick(mark));
             choices.append(&choice);
         }
-        let custom = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
+        // Không dùng `ColorDialogButton`: mở hộp màu là bảng này đóng, nút bị hủy
+        // trước khi có kết quả. Gọi hộp màu trực tiếp thì kết quả vẫn tới.
+        let swatch = gtk::Label::new(None);
+        swatch.set_markup(&symbol(match item.mark {
+            Mark::Highlight(c) => Mark::Highlight(c),
+            _ => Mark::default(),
+        }));
+        let custom = gtk::Button::builder().child(&swatch).build();
         custom.set_tooltip_text(Some("Màu tự chọn"));
-        if let Mark::Highlight(Rgb(r, g, b)) = item.mark {
+        let current = match item.mark {
+            Mark::Highlight(Rgb(r, g, b)) => Rgb(r, g, b),
+            _ => Rgb(255, 255, 0),
+        };
+        let (on, parent) = (self.on.clone(), self.parent.clone());
+        custom.connect_clicked(move |_| {
             let channel = |v: u8| f32::from(v) / 255.0;
-            custom.set_rgba(&gdk::RGBA::new(channel(r), channel(g), channel(b), 1.0));
-        }
-        let pick_custom = pick.clone();
-        custom.connect_rgba_notify(move |button| {
-            let c = button.rgba();
-            let channel = |v: f32| (v * 255.0).round() as u8;
-            pick_custom(Mark::Highlight(Rgb(channel(c.red()), channel(c.green()), channel(c.blue()))));
+            let initial =
+                gdk::RGBA::new(channel(current.0), channel(current.1), channel(current.2), 1.0);
+            let window = parent.root().and_downcast::<gtk::Window>();
+            let on = on.clone();
+            gtk::ColorDialog::builder().with_alpha(false).build().choose_rgba(
+                window.as_ref(),
+                Some(&initial),
+                gtk::gio::Cancellable::NONE,
+                move |result| {
+                    let Ok(c) = result else { return };
+                    let channel = |v: f32| (v * 255.0).round() as u8;
+                    let colour = Rgb(channel(c.red()), channel(c.green()), channel(c.blue()));
+                    on(MarkAction::SetMark(id, Mark::Highlight(colour)));
+                },
+            );
         });
         picker.set_popover(Some(&list));
         top.append(&picker);

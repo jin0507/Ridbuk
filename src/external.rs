@@ -46,7 +46,8 @@ pub fn speech_language(text: &str) -> &'static str {
 pub struct Speaker {
     /// Đổi số mỗi lần bắt đầu hoặc dừng, để lời đọc cũ không gọi tiếp.
     turn: Rc<Cell<u64>>,
-    process: RefCell<Option<gio::Subprocess>>,
+    /// Tiến trình đang đọc dở; đọc xong thì bỏ ra.
+    process: Rc<RefCell<Option<gio::Subprocess>>>,
 }
 
 impl Speaker {
@@ -62,9 +63,10 @@ impl Speaker {
         let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
         let process = gio::Subprocess::newv(&args, gio::SubprocessFlags::NONE)?;
         self.process.replace(Some(process.clone()));
-        let (turn, mine) = (self.turn.clone(), self.turn.get());
+        let (turn, mine, running) = (self.turn.clone(), self.turn.get(), self.process.clone());
         process.wait_check_async(gio::Cancellable::NONE, move |result| {
             if turn.get() == mine {
+                running.take();
                 done(result.is_ok());
             }
         });
@@ -77,7 +79,10 @@ impl Speaker {
             process.force_exit();
             // Tắt `spd-say` chưa làm loa im: phải bảo speech-dispatcher hủy.
             let cancel = ["spd-say", "-C"].map(std::ffi::OsStr::new);
-            if let Err(e) = gio::Subprocess::newv(&cancel, gio::SubprocessFlags::NONE) {
+            // Đợi hủy xong: chạy song song thì có thể hủy luôn đoạn đọc ngay sau đó.
+            let cancelled = gio::Subprocess::newv(&cancel, gio::SubprocessFlags::NONE)
+                .and_then(|p| p.wait(gio::Cancellable::NONE));
+            if let Err(e) = cancelled {
                 eprintln!("Không dừng được giọng đọc: {e}");
             }
         }

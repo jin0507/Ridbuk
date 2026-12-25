@@ -58,3 +58,7 @@ cargo test
 node --test tests/js/*.test.mjs
 cargo run --example make_samples   # tạo samples/sample.pdf và sample.epub
 ```
+
+## Giấy phép
+
+Mã của Ridbuk theo giấy phép MIT, xem [LICENSE](LICENSE). Mã bên thứ ba giữ giấy phép riêng, xem [assets/reader/vendor/README.md](assets/reader/vendor/README.md). Ridbuk liên kết với Poppler (GPL), nên bản đã build nếu đem phân phối phải theo GPL.

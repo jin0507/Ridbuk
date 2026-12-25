@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::external::{CATALOGS, lookup_url};
 use crate::translate::source_language;
 use crate::nav::{History, bars_visible};
-use crate::notes::{Anchor, Notes, book_id, citation, export_json, parse_export, to_markdown};
+use crate::notes::{Highlight, Anchor, Notes, book_id, citation, export_json, parse_export, to_markdown};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -947,6 +947,9 @@ impl Inner {
         let Some((id, notes)) = self.current.borrow().as_ref().and_then(|c| c.notes.clone()) else {
             return;
         };
+        if matches!(what, Transfer::Pdf) {
+            return self.export_pdf(&title, notes.items);
+        }
         let (suffix, content) = match what {
             Transfer::Markdown => ("md", to_markdown(&title, author.as_deref(), &notes)),
             _ => ("json", export_json(&id, &notes)),
@@ -963,6 +966,27 @@ impl Inner {
                 && let Some(inner) = weak.upgrade()
             {
                 inner.alert("Không xuất được ghi chú", &e.to_string());
+            }
+        });
+    }
+
+    fn export_pdf(self: &Rc<Self>, title: &str, marks: Vec<Highlight>) {
+        if self.current.borrow().as_ref().is_none_or(|c| c.format != Format::Pdf) {
+            return self.alert("Không làm được", "Chỉ sách PDF mới ghi được ghi chú vào file.");
+        }
+        let safe = title.replace(['/', '\0'], "-");
+        let dialog = gtk::FileDialog::builder()
+            .title("Lưu bản PDF kèm ghi chú")
+            .initial_name(format!("{safe} - có ghi chú.pdf"))
+            .build();
+        let weak = Rc::downgrade(self);
+        let session = self.session.get();
+        dialog.save(Some(&self.window), gio::Cancellable::NONE, move |result| {
+            let Some(path) = result.ok().and_then(|file| file.path()) else { return };
+            let Some(inner) = weak.upgrade().filter(|i| i.session.get() == session) else { return };
+            let Some(reader) = inner.reader() else { return };
+            if let Err(e) = reader.export_annotated(&marks, &path) {
+                inner.alert("Không lưu được PDF", &e);
             }
         });
     }

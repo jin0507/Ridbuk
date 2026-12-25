@@ -22,7 +22,7 @@ sudo apt install libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libpoppler-g
 - Thanh tiến độ có vạch chia phần; nhảy đi đâu cũng có nút quay lại. ⓘ xem thông tin sách.
 - "Aa" → Trang (EPUB): "Cách đọc" (một trang, hai trang, cuộn), ngắt từ, bề rộng cột. Cửa sổ dọc thì "Hai trang" cũng chỉ hiện một.
 - Thư viện có ô tìm theo tên sách, tác giả (gõ không dấu cũng ra).
-- Ghi chú: nút ⋮ ở tab Ghi chú để xuất Markdown/JSON hoặc nhập lại. "Trích dẫn" chép kèm nguồn.
+- Ghi chú: nút ⋮ ở tab Ghi chú để xuất Markdown/JSON hoặc nhập lại; PDF còn lưu được một bản sao có sẵn đánh dấu và ghi chú (file gốc giữ nguyên). "Trích dẫn" chép kèm nguồn.
 - Ctrl +/-/0 phóng to, thu nhỏ, về mặc định. "Aa" → Trang có "Đảo màu ảnh ở nền tối" (EPUB).
 - In: Ctrl+P hoặc ⓘ → In… (PDF in cả sách; EPUB in chữ của chương đang đọc, ⓘ có thêm "In cả cuốn…").
 - Bôi đen chữ → ⋮: tra từ điển, Wikipedia, dịch sang tiếng Việt. Từ điển và Wikipedia mở trong trình duyệt của bạn.

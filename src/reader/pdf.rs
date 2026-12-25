@@ -12,7 +12,9 @@ use gtk4 as gtk;
 use gtk::glib;
 use gtk::prelude::*;
 
-use crate::reader::pdf_core::{PageImage, PdfDoc, PdfError, clamp_page, page_fraction};
+use crate::reader::pdf_core::{
+    PageImage, PdfDoc, PdfError, clamp_page, export_annotated, page_fraction,
+};
 use crate::notes::{Anchor, Highlight, Mark, PdfRect};
 use crate::reader::pdf_marks::{bounds, draw, hit_test};
 use crate::reader::wheel::Wheel;
@@ -740,6 +742,12 @@ impl Reader for PdfReader {
         inner.show_page(*page);
         inner.selection.replace(rects.clone());
         inner.show_current();
+    }
+
+    fn export_annotated(&self, marks: &[Highlight], out: &Path) -> Result<(), String> {
+        let file = self.inner.file.borrow();
+        let (path, password) = file.as_ref().ok_or("sách chưa mở xong")?;
+        export_annotated(path, password.as_deref(), marks, out)
     }
 
     fn print(&self, _whole: bool) {

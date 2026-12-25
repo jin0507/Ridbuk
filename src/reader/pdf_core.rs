@@ -6,10 +6,10 @@ use std::path::Path;
 use gtk4::glib::{self, translate::ToGlibPtr};
 use poppler::ffi;
 
-use crate::notes::PdfRect;
+use crate::notes::{Anchor, Highlight, Mark, PdfRect};
 use crate::reader::pdf_marks::bounds;
 use crate::reader::{Location, OpenError, TocEntry};
-use crate::theme::{Palette, PdfZoom, recolor_argb32};
+use crate::theme::{Palette, PdfZoom, Rgb, recolor_argb32};
 
 /// Cạnh lớn nhất của ảnh trang, để trang khổng lồ không ngốn hết bộ nhớ.
 const MAX_SIDE: f64 = 8192.0;
@@ -349,6 +349,85 @@ fn placeholder(view_w: i32, view_h: i32, recolor: Option<&Palette>) -> Result<Pa
     Ok(PageImage { width, height, stride, data, scale: 0.0 })
 }
 
+/// Ghi một bản sao của PDF có sẵn các đoạn đánh dấu và ghi chú, dạng chú thích chuẩn
+/// mà trình đọc khác cũng thấy. File gốc không bị đụng tới.
+pub fn export_annotated(
+    source: &Path,
+    password: Option<&str>,
+    marks: &[Highlight],
+    out: &Path,
+) -> Result<(), String> {
+    let out = std::path::absolute(out).map_err(|e| e.to_string())?;
+    let same = |p: &Path| p.canonicalize().ok();
+    if same(&out).is_some() && same(&out) == same(source) {
+        return Err("hãy chọn tên khác, không ghi đè file sách gốc".into());
+    }
+    // Mở riêng: thêm chú thích làm đổi tài liệu đang mở.
+    let pdf = PdfDoc::open(source, password).map_err(|_| "không mở lại được file sách".to_string())?;
+    for item in marks {
+        let Anchor::Pdf { page, rects } = &item.anchor else { continue };
+        let Some(page) = i32::try_from(*page).ok().and_then(|i| pdf.doc.page(i)) else { continue };
+        if rects.is_empty() {
+            continue;
+        }
+        add_annot(&pdf.doc, &page, rects, item);
+    }
+    let uri = glib::filename_to_uri(&out, None).map_err(|e| e.to_string())?;
+    pdf.doc.save(&uri).map_err(|e| e.to_string())
+}
+
+fn add_annot(doc: &poppler::Document, page: &poppler::Page, rects: &[PdfRect], item: &Highlight) {
+    let height = page.size().1;
+    // Chú thích PDF tính từ mép dưới; đoạn đánh dấu của app tính từ mép trên.
+    let point = |x: f64, y: f64| ffi::PopplerPoint { x, y: height - y };
+    let all = bounds(rects);
+    let mut area = ffi::PopplerRectangle {
+        x1: all.x,
+        y1: height - (all.y + all.height),
+        x2: all.x + all.width,
+        y2: height - all.y,
+    };
+    let Rgb(red, green, blue) = match item.mark {
+        Mark::Highlight(colour) => colour,
+        _ => Rgb(224, 27, 36),
+    };
+    let wide = |v: u8| u16::from(v) * 257;
+    let mut colour = ffi::PopplerColor { red: wide(red), green: wide(green), blue: wide(blue) };
+    // SAFETY: tài liệu và trang còn sống suốt khối này. Mảng khung được poppler chép lại
+    // khi tạo chú thích nên giải phóng ngay được; chú thích được trang giữ tham chiếu,
+    // tham chiếu của mình thả đúng một lần.
+    unsafe {
+        let size = std::mem::size_of::<ffi::PopplerQuadrilateral>() as u32;
+        let quads = glib::ffi::g_array_sized_new(0, 0, size, rects.len() as u32);
+        for r in rects {
+            let mut quad = ffi::PopplerQuadrilateral {
+                p1: point(r.x, r.y),
+                p2: point(r.x + r.width, r.y),
+                p3: point(r.x, r.y + r.height),
+                p4: point(r.x + r.width, r.y + r.height),
+            };
+            glib::ffi::g_array_append_vals(quads, (&raw mut quad).cast(), 1);
+        }
+        let new = match item.mark {
+            Mark::Highlight(_) => ffi::poppler_annot_text_markup_new_highlight,
+            Mark::Underline => ffi::poppler_annot_text_markup_new_underline,
+            Mark::Squiggly => ffi::poppler_annot_text_markup_new_squiggly,
+            Mark::Strikethrough => ffi::poppler_annot_text_markup_new_strikeout,
+        };
+        let annot = new(doc.to_glib_none().0, &mut area, quads);
+        glib::ffi::g_array_unref(quads);
+        if annot.is_null() {
+            return;
+        }
+        ffi::poppler_annot_set_color(annot, &mut colour);
+        if let Some(note) = &item.note {
+            ffi::poppler_annot_set_contents(annot, note.to_glib_none().0);
+        }
+        ffi::poppler_page_add_annot(page.to_glib_none().0, annot);
+        glib::gobject_ffi::g_object_unref(annot.cast());
+    }
+}
+
 /// Từng ký tự của trang kèm khung của nó (gốc trên-trái). `None` nếu trang không có chữ.
 fn layout(page: &poppler::Page) -> Option<Vec<(char, PdfRect)>> {
     let text = page.text()?;
@@ -416,7 +495,6 @@ pub fn page_fraction(page: u32, pages: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::Rgb;
     use std::path::PathBuf;
     use tempfile::{TempDir, tempdir};
 
@@ -448,6 +526,35 @@ mod tests {
 
     fn pixel(img: &PageImage) -> [u8; 4] {
         img.data[..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn exported_copy_carries_the_highlight_and_note() {
+            let (d, p) = sample(false);
+        let item = |id, mark, y: f64| Highlight {
+            id,
+            anchor: Anchor::Pdf { page: 0, rects: vec![PdfRect { x: 10.0, y, width: 50.0, height: 20.0 }] },
+            text: "chữ".into(),
+            note: Some("lời ghi".into()),
+            mark,
+            label: String::new(),
+            created_at: 0,
+        };
+        let marks = [item(1, Mark::Highlight(Rgb(255, 255, 0)), 20.0), item(2, Mark::Underline, 80.0)];
+        let before = std::fs::read(&p).unwrap();
+        let out = d.path().join("bản có ghi chú.pdf");
+        export_annotated(&p, None, &marks, &out).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), before, "file gốc không đổi");
+        // Dựng ở đúng một pixel mỗi điểm: chỗ đánh dấu phải vàng, tính từ mép trên.
+        let width = 100.0_f64;
+        let img = open(&out).render(0, width as i32, 1000, PdfZoom::FitWidth, None).unwrap();
+        let at = |x: f64, y: f64| {
+            let i = (y * img.scale) as usize * img.stride as usize + (x * img.scale) as usize * 4;
+            [img.data[i], img.data[i + 1], img.data[i + 2]]
+        };
+        assert!(at(30.0, 30.0)[0] < 100, "phải vàng, được {:?}", at(30.0, 30.0));
+        assert_eq!(at(30.0, 160.0), [255, 255, 255]);
+        assert!(export_annotated(&p, None, &marks, &p).is_err(), "không ghi đè file gốc");
     }
 
     #[test]

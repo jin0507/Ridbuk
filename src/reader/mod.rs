@@ -132,6 +132,10 @@ pub trait Reader {
     fn apply(&self, a: &Appearance);
     /// In sách: PDF luôn in cả file; EPUB in chương đang đọc, hoặc cả cuốn nếu `whole`.
     fn print(&self, whole: bool);
+    /// Lưu bản sao có kèm đánh dấu và ghi chú; chỉ PDF làm được.
+    fn export_annotated(&self, _marks: &[Highlight], _out: &Path) -> Result<(), String> {
+        Err("chỉ PDF mới ghi được chú thích vào file".into())
+    }
     /// Thay toàn bộ những đoạn đang được vẽ.
     fn set_highlights(&self, items: &[Highlight]);
     fn clear_selection(&self);

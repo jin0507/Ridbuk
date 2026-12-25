@@ -21,6 +21,8 @@ type OnHit = Rc<dyn Fn(Anchor)>;
 pub enum Transfer {
     Markdown,
     Json,
+    /// Bản sao PDF có kèm chú thích.
+    Pdf,
     Import,
 }
 type OnTransfer = Rc<RefCell<Option<Rc<dyn Fn(Transfer)>>>>;
@@ -221,6 +223,7 @@ impl Sidebar {
             ("Xuất ra Markdown…", Transfer::Markdown),
             ("Xuất để nhập lại (JSON)…", Transfer::Json),
             ("Nhập ghi chú…", Transfer::Import),
+            ("Lưu bản PDF kèm ghi chú…", Transfer::Pdf),
         ] {
             let button = gtk::Button::with_label(label);
             button.add_css_class("flat");

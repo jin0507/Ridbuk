@@ -30,7 +30,7 @@ sudo apt install libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libpoppler-g
 - "Đồng bộ" ở màn hình thư viện: chọn một thư mục có ở cả hai máy (Drive, Syncthing, USB). Ghi chú, chỗ đang đọc, đánh dấu trang được gộp khi mở và khi đọc; sách nhận ra theo nội dung file. Không đồng bộ file sách hay cài đặt.
 - "Tải sách" ở màn hình thư viện mở Project Gutenberg, Standard Ebooks, Wikisource trong trình duyệt.
 - Đánh dấu và ghi chú: bôi đen chữ, bấm nút bút. Chọn màu hoặc kiểu gạch, gõ ghi chú (tự lưu). Bấm lại đoạn đã đánh dấu để sửa hay xóa.
-- Thanh bên có ba tab: Mục lục, Ghi chú (lọc được), Đánh dấu.
+- Thanh bên có ba tab: Mục lục, Ghi chú (lọc được), Đánh dấu. Nó nằm cạnh trang và chỉ đóng khi bấm lại nút mục lục.
 - Ghi chú lưu ở `~/.local/share/readbok/notes/`, đi theo nội dung file: đổi tên hay chuyển chỗ sách vẫn còn. PDF bản scan không bôi đen được.
 
 ## Flatpak

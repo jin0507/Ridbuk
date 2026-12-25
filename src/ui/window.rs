@@ -190,7 +190,6 @@ impl ReaderWindow {
             move |to| {
                 if let Some(inner) = go.get().and_then(std::rc::Weak::upgrade) {
                     inner.leave_place();
-                    inner.split.set_show_sidebar(false);
                     if let Some(reader) = inner.reader() {
                         reader.go_to(&to);
                     }
@@ -215,7 +214,6 @@ impl ReaderWindow {
             move |anchor| {
                 if let Some(inner) = hit.get().and_then(std::rc::Weak::upgrade) {
                     inner.leave_place();
-                    inner.split.set_show_sidebar(false);
                     if let Some(reader) = inner.reader() {
                         reader.show_hit(&anchor);
                     }
@@ -228,7 +226,8 @@ impl ReaderWindow {
             .sidebar(sidebar.widget())
             .content(&holder)
             .max_sidebar_width(340.0)
-            .collapsed(true)
+            // Nằm cạnh trang: chỉ đóng bằng nút, bấm ra ngoài không đóng.
+            .collapsed(false)
             .show_sidebar(false)
             .build();
         let stack = gtk::Stack::new();
@@ -976,6 +975,7 @@ impl Inner {
                 inner.appearance_changed(a);
             }
         });
+        crate::ui::close_on_outside_press(&panel);
         self.appearance_button.set_popover(Some(&panel));
     }
 
@@ -1134,12 +1134,14 @@ impl Inner {
     /// Ẩn hoặc hiện thanh trên và dưới.
     fn update_bars(&self) {
         let reading = self.current.borrow().is_some();
-        let autohide = reading && self.settings.borrow().appearance.autohide;
+        // Đang mở thanh bên thì giữ thanh công cụ cố định, kẻo đè lên trang lâu dài.
+        let autohide = reading
+            && !self.split.shows_sidebar()
+            && self.settings.borrow().appearance.autohide;
         // Thanh nổi đè lên trang, để ẩn hiện không làm sách dàn trang lại.
         self.toolbar.set_extend_content_to_top_edge(autohide);
         self.toolbar.set_extend_content_to_bottom_edge(autohide);
         let pinned = !autohide
-            || self.split.shows_sidebar()
             || self.marks_ui.is_open()
             || self.appearance_button.popover().is_some_and(|p| p.is_visible());
         let show = bars_visible(self.pointer_y.get(), f64::from(self.window.height()), pinned);

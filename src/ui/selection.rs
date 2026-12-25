@@ -130,6 +130,7 @@ impl MarkUi {
         self.replacing.set(false);
         let popover = gtk::Popover::builder().child(child).build();
         popover.set_parent(&self.parent);
+        crate::ui::close_on_outside_press(&popover);
         popover.set_pointing_to(Some(&gdk::Rectangle::new(
             at.x,
             at.y,

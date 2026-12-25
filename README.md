@@ -2,6 +2,14 @@
 
 App đọc EPUB, PDF, MOBI/AZW3, FB2 và CBZ trên Linux, chỉnh được màu giấy vàng và kiểu chữ.
 
+## Ảnh minh họa
+
+| Thư viện | Đọc trên giấy vàng |
+|---|---|
+| ![Thư viện sách](docs/screenshots/library.png) | ![Trang đọc hai cột với đoạn đánh dấu](docs/screenshots/reading.png) |
+| **Chỉnh màu giấy** | **Ghi chú** |
+| ![Bảng "Aa" chỉnh màu](docs/screenshots/panel.png) | ![Thanh bên liệt kê ghi chú](docs/screenshots/notes.png) |
+
 ## Cài đặt
 
 ```bash

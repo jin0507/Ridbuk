@@ -30,6 +30,23 @@ export const joinPieces = pieces => {
     return { all, starts }
 }
 
+// Chữ để đọc và in: mỗi khối một đoạn, mỗi <br> (mẩu `null`) một dòng.
+// Xuống dòng trong file nguồn chỉ là khoảng trắng.
+export const plainText = pieces => {
+    const paragraphs = []
+    let lines, last
+    for (const [text, block] of pieces) {
+        if (!lines || block !== last) paragraphs.push(lines = [''])
+        last = block
+        if (text === null) lines.push('')
+        else lines[lines.length - 1] += text
+    }
+    return paragraphs
+        .map(lines => lines.map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n'))
+        .filter(Boolean)
+        .join('\n\n')
+}
+
 export const findMatches = (text, query) => {
     const needle = fold(query).out
     if (!needle.trim()) return []

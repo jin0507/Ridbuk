@@ -389,6 +389,10 @@ impl Reader for EpubReader {
         self.inner.call("next", &json!(null));
     }
 
+    fn advance(&self) {
+        self.inner.call("advance", &json!(null));
+    }
+
     fn prev(&self) {
         self.inner.call("prev", &json!(null));
     }

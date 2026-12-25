@@ -1,8 +1,8 @@
 // Cầu nối giữa app Rust và foliate-js.
 import './vendor/foliate-js/view.js'
 import { Overlayer } from './vendor/foliate-js/overlayer.js'
-import { findMatches, joinPieces } from './search-text.js'
-import { canTurn, edgeTurn } from './turn.js'
+import { findMatches, joinPieces, plainText } from './search-text.js'
+import { canTurn, edgeTurn, readingDistance } from './turn.js'
 
 const send = message => webkit.messageHandlers.readbok.postMessage(JSON.stringify(message))
 const fail = error => send({ type: 'error', message: String(error?.message ?? error) })
@@ -135,13 +135,30 @@ const search = async query => {
     done()
 }
 
+// Chữ trong `root` để đọc to và in, kể cả chỗ ngắt dòng <br>.
+const readable = (doc, root = doc.body) => {
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        acceptNode: node => node.nodeType === 1
+            ? node.localName === 'script' || node.localName === 'style'
+                ? NodeFilter.FILTER_REJECT
+                : node.localName === 'br' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+            : NodeFilter.FILTER_ACCEPT,
+    })
+    const block = node => node.parentElement
+        ?.closest('p, li, h1, h2, h3, h4, h5, h6, div, blockquote, td, th, dt, dd, pre') ?? root
+    const pieces = []
+    for (let node = walker.nextNode(); node; node = walker.nextNode())
+        pieces.push([node.nodeType === 1 ? null : node.nodeValue, block(node)])
+    return plainText(pieces)
+}
+
 // Chữ đang hiện trên màn hình. Sách bố cục cố định không báo khoảng đang hiện,
 // nên lấy cả trang đang mở.
 const pageText = () => {
     const range = view?.lastLocation?.range
     const parts = range
-        ? [textOf(range.startContainer.ownerDocument, range.cloneContents()).all]
-        : (view?.renderer?.getContents() ?? []).filter(x => x.doc?.body).map(x => textOf(x.doc).all)
+        ? [readable(range.startContainer.ownerDocument, range.cloneContents())]
+        : (view?.renderer?.getContents() ?? []).filter(x => x.doc?.body).map(x => readable(x.doc))
     // Không trả giá trị: WebKit không nhận kết quả của `postMessage`.
     send({ type: 'text', text: parts.join('\n') })
 }
@@ -149,9 +166,7 @@ const pageText = () => {
 const printChapter = () => {
     const doc = view?.renderer?.getContents()[0]?.doc
     if (!doc?.body) return
-    const text = textOf(doc).all.split('\n').map(line => line.replace(/\s+/g, ' ').trim())
-        .filter(Boolean).join('\n\n')
-    send({ type: 'printText', text })
+    send({ type: 'printText', text: readable(doc) })
 }
 
 const applyOptions = () => {
@@ -182,9 +197,9 @@ const turnState = () => {
 }
 
 // Mọi lần lật đều qua đây: xem turn.js.
-const turn = dir => {
+const turn = (dir, distance) => {
     if (!view?.renderer || !canTurn(turnState(), dir)) return
-    dir > 0 ? view.next() : view.prev()
+    dir > 0 ? view.next(distance) : view.prev(distance)
 }
 
 // Lăn chuột để lật trang.
@@ -266,6 +281,10 @@ globalThis.readbok = {
     open: args => { open(args).catch(fail) },
     next: () => { turn(1) },
     prev: () => { turn(-1) },
+    advance: () => {
+        const { renderer } = view ?? {}
+        if (renderer) turn(1, readingDistance(options.scrolled, renderer.size, options.margin))
+    },
     goTo: target => { view?.goTo(target) },
     goToFraction: fraction => { view?.goToFraction(fraction) },
     setHighlights,

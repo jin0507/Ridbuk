@@ -15,3 +15,8 @@ export const canTurn = (state, dir) =>
 
 // Con lăn chỉ cần lật phần khi đã cuộn hết phần hiện tại.
 export const edgeTurn = (state, dir) => atEdge(state, dir) && hasNeighbour(state, dir)
+
+// Ở chế độ cuộn, foliate chỉ coi phần giữa hai lề là đang hiện. Đọc to thì cuộn đúng
+// bằng phần đã đọc, kẻo sót dòng. Lật trang thì để foliate tự lo.
+export const readingDistance = (scrolled, size, margin) =>
+    scrolled ? size - 2 * margin : undefined

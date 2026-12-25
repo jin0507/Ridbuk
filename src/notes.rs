@@ -119,16 +119,22 @@ impl Notes {
         self.items.iter().map(|h| h.id).max().map_or(1, |m| m.saturating_add(1))
     }
 
-    /// Gộp các đoạn nhập vào, bỏ đoạn đã có. Trả số đoạn vừa thêm.
+    /// Gộp các đoạn nhập vào, bỏ đoạn đã có; đoạn cũ chưa có ghi chú thì nhận ghi chú mới.
+    /// Trả số đoạn được thêm hoặc bổ sung.
     pub fn merge(&mut self, items: Vec<Highlight>) -> usize {
-        let before = self.items.len();
+        let mut changed = 0;
         for mut item in items {
-            if self.items.iter().all(|h| h.anchor != item.anchor) {
-                item.id = self.next_id();
-                self.items.push(item);
+            match self.items.iter_mut().find(|h| h.anchor == item.anchor) {
+                Some(old) if old.note.is_none() && item.note.is_some() => old.note = item.note,
+                Some(_) => continue,
+                None => {
+                    item.id = self.next_id();
+                    self.items.push(item);
+                }
             }
+            changed += 1;
         }
-        self.items.len() - before
+        changed
     }
 
     fn get_mut(&mut self, id: u64) -> Option<&mut Highlight> {
@@ -372,5 +378,20 @@ mod tests {
         );
         assert_eq!(citation("câu", Some("An"), "Sách", "Trang 3"), "“câu” — An, Sách, Trang 3");
         assert_eq!(citation("câu", None, "Sách", ""), "“câu” — Sách");
+    }
+
+    #[test]
+    fn import_fills_in_a_note_missing_on_an_existing_highlight() {
+        let mut notes = Notes::default();
+        let anchor = Anchor::Epub("a".into());
+        let id = notes.add(anchor.clone(), "chữ", Mark::default(), "", 0);
+        let mut other = notes.get(id).unwrap().clone();
+        other.note = Some("lời ghi".into());
+        assert_eq!(notes.merge(vec![other.clone()]), 1);
+        assert_eq!(notes.get(id).unwrap().note.as_deref(), Some("lời ghi"));
+        // Đã có ghi chú thì giữ nguyên của mình.
+        other.note = Some("khác".into());
+        assert_eq!(notes.merge(vec![other]), 0);
+        assert_eq!(notes.items.len(), 1);
     }
 }

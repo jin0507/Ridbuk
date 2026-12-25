@@ -14,6 +14,7 @@ use webkit6::prelude::*;
 
 use crate::nav::position_label;
 use crate::notes::{Anchor, Highlight, Mark};
+use crate::printing::print_text;
 use crate::reader::{Hit, ScreenRect, Location, OpenError, Reader, ReaderEvent, TocEntry};
 use crate::theme::{Appearance, epub_css, palette};
 
@@ -69,6 +70,13 @@ enum Message {
         rect: RectMessage,
     },
     Cleared,
+    Text {
+        text: String,
+    },
+    #[serde(rename = "printText")]
+    PrintText {
+        text: String,
+    },
     Highlight {
         id: u64,
         rect: RectMessage,
@@ -170,6 +178,9 @@ pub fn parse_message(json: &str) -> Option<ReaderEvent> {
             at: rect.rounded(),
         },
         Message::Selected { .. } | Message::Cleared => ReaderEvent::SelectionCleared,
+        Message::Text { text } => ReaderEvent::PageText(text),
+        // Được xử lý ngay trong trình đọc.
+        Message::PrintText { .. } => return None,
         Message::Highlight { id, rect } => ReaderEvent::HighlightClicked { id, at: rect.rounded() },
     })
 }
@@ -333,6 +344,9 @@ impl Inner {
             args["lastLocation"] = json!(*self.start.borrow());
             args["highlights"] = self.marks.borrow().clone();
             self.call("open", &args);
+        } else if let Ok(Message::PrintText { text }) = serde_json::from_str(json) {
+            let window = self.view.root().and_downcast::<gtk::Window>();
+            print_text(window.as_ref(), &text);
         } else if let Some(event) = parse_message(json) {
             self.emit(event);
         }
@@ -409,6 +423,14 @@ impl Reader for EpubReader {
         }
     }
 
+    fn print(&self) {
+        self.inner.call("printChapter", &json!(null));
+    }
+
+    fn page_text(&self) {
+        self.inner.call("pageText", &json!(null));
+    }
+
     fn apply(&self, a: &Appearance) {
         self.inner.appearance.replace(a.clone());
         self.inner.call("apply", &options(a));
@@ -444,6 +466,14 @@ mod tests {
                 detail: String::new(),
             })
         );
+    }
+
+    #[test]
+    fn page_text_for_reading_aloud() {
+        let Some(ReaderEvent::PageText(text)) = parse_message(r#"{"type":"text","text":"một\nhai"}"#) else {
+            panic!("thiếu chữ")
+        };
+        assert_eq!(text, "một\nhai");
     }
 
     #[test]

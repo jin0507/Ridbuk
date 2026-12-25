@@ -7,6 +7,7 @@ use gtk::{gdk, glib, pango};
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+use crate::external::{Lookup, Speaker};
 use crate::notes::{Highlight, Mark};
 use crate::reader::ScreenRect;
 use crate::theme::Rgb;
@@ -14,6 +15,9 @@ use crate::theme::Rgb;
 pub enum MarkAction {
     /// Đánh dấu đoạn đang bôi đen.
     Create,
+    /// Mở trang tra cứu trong trình duyệt.
+    Lookup(Lookup, String),
+    Speak(String),
     Copy(String),
     /// Chép kèm nguồn; `label` rỗng thì dùng chỗ đang đọc.
     Cite { text: String, label: Option<String> },
@@ -168,6 +172,7 @@ impl MarkUi {
             }
         });
         row.append(&cite);
+        row.append(&self.more_menu());
         if can_mark {
             let mark = icon_button("document-edit-symbolic", "Đánh dấu và ghi chú");
             let on = self.on.clone();
@@ -175,6 +180,40 @@ impl MarkUi {
             row.append(&mark);
         }
         self.show(at, &row, true);
+    }
+
+    /// Từ điển, Wikipedia, dịch, đọc to.
+    fn more_menu(&self) -> gtk::MenuButton {
+        let items = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let menu = gtk::Popover::builder().child(&items).build();
+        type Make = fn(String) -> MarkAction;
+        let mut choices: Vec<(&str, Make)> = vec![
+            ("Tra từ điển", |t| MarkAction::Lookup(Lookup::Dictionary, t)),
+            ("Tìm trên Wikipedia", |t| MarkAction::Lookup(Lookup::Wikipedia, t)),
+            ("Dịch sang tiếng Việt", |t| MarkAction::Lookup(Lookup::Translate, t)),
+        ];
+        if Speaker::available() {
+            choices.push(("Đọc to đoạn này", MarkAction::Speak));
+        }
+        for (label, make) in choices {
+            let button = gtk::Button::with_label(label);
+            button.add_css_class("flat");
+            let (on, quoted, menu) = (self.on.clone(), self.quoted.clone(), menu.downgrade());
+            button.connect_clicked(move |_| {
+                if let Some(menu) = menu.upgrade() {
+                    menu.popdown();
+                }
+                let text = quoted.borrow().clone();
+                on(make(text));
+            });
+            items.append(&button);
+        }
+        gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("Tra cứu, đọc to")
+            .popover(&menu)
+            .has_frame(false)
+            .build()
     }
 
     pub fn editor(&self, at: ScreenRect, item: &Highlight) {

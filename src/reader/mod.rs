@@ -116,6 +116,8 @@ pub enum ReaderEvent {
         detail: String,
     },
     PasswordNeeded,
+    /// Chữ đang hiện trên trang, để đọc thành tiếng.
+    PageText(String),
     Failed(OpenError),
 }
 
@@ -130,7 +132,10 @@ pub trait Reader {
     fn go_to_fraction(&self, fraction: f64);
     fn apply(&self, a: &Appearance);
     /// In sách. Chỉ PDF làm được.
-    fn print(&self, _parent: &gtk4::Window) {}
+    /// In sách: PDF in cả file, EPUB in chương đang đọc.
+    fn print(&self);
+    /// Xin chữ đang hiện; trả lời bằng `ReaderEvent::PageText`.
+    fn page_text(&self);
     /// Thay toàn bộ những đoạn đang được vẽ.
     fn set_highlights(&self, items: &[Highlight]);
     fn clear_selection(&self);

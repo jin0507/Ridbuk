@@ -72,16 +72,16 @@ const setHighlights = list => {
     if (view?.renderer) drawMarks()
 }
 
-// Toàn bộ chữ của một chương, kèm chỗ bắt đầu của từng nút chữ.
-const textOf = doc => {
-    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
+// Toàn bộ chữ trong `root` (mặc định cả chương), kèm chỗ bắt đầu của từng nút chữ.
+const textOf = (doc, root = doc.body) => {
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
         acceptNode: node => node.parentElement?.closest('script, style')
             ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     })
     const nodes = []
     for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node)
     const block = node => node.parentElement
-        .closest('p, li, h1, h2, h3, h4, h5, h6, div, blockquote, td, th, dt, dd, pre') ?? doc.body
+        ?.closest('p, li, h1, h2, h3, h4, h5, h6, div, blockquote, td, th, dt, dd, pre') ?? root
     const { all, starts } = joinPieces(nodes.map(node => [node.nodeValue, block(node)]))
     const at = offset => {
         let i = starts.length - 1
@@ -133,6 +133,22 @@ const search = async query => {
         if (count >= MAX_HITS) break
     }
     done()
+}
+
+// Chữ đang hiện trên màn hình.
+const pageText = () => {
+    const range = view?.lastLocation?.range
+    if (!range) return send({ type: 'text', text: '' })
+    const doc = range.startContainer.ownerDocument
+    send({ type: 'text', text: textOf(doc, range.cloneContents()).all })
+}
+
+const printChapter = () => {
+    const doc = view?.renderer?.getContents()[0]?.doc
+    if (!doc?.body) return
+    const text = textOf(doc).all.split('\n').map(line => line.replace(/\s+/g, ' ').trim())
+        .filter(Boolean).join('\n')
+    send({ type: 'printText', text })
 }
 
 const applyOptions = () => {
@@ -250,6 +266,8 @@ globalThis.readbok = {
     goTo: target => { view?.goTo(target) },
     goToFraction: fraction => { view?.goToFraction(fraction) },
     setHighlights,
+    pageText,
+    printChapter,
     search: query => { search(query).catch(console.error) },
     showMatch: cfi => { view?.select(cfi) },
     clearSelection: () => {

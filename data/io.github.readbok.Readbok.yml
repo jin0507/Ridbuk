@@ -1,0 +1,62 @@
+# Gói Flatpak. CHƯA build thử. Cần flatpak-builder, GNOME SDK 51 và rust-stable:
+#   flatpak install flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//25.08
+#   flatpak-builder --user --install --force-clean build-flatpak data/io.github.readbok.Readbok.yml
+# Lúc build cargo tải crate từ mạng; đưa lên Flathub thì phải đổi sang nguồn crate khai sẵn.
+app-id: io.github.readbok.Readbok
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: readbok
+
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  # Dịch bằng MyMemory.
+  - --share=network
+  # Thư viện nhớ đường dẫn sách để mở lại.
+  - --filesystem=home:ro
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  build-args:
+    - --share=network
+  env:
+    CARGO_HOME: /run/build/readbok/cargo
+
+modules:
+  # Runtime GNOME không kèm poppler-glib.
+  - name: poppler
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DENABLE_GLIB=ON
+      - -DENABLE_CPP=OFF
+      - -DENABLE_QT5=OFF
+      - -DENABLE_QT6=OFF
+      - -DENABLE_UTILS=OFF
+      - -DENABLE_BOOST=OFF
+      - -DENABLE_GPGME=OFF
+      - -DENABLE_NSS3=OFF
+      - -DENABLE_LIBCURL=OFF
+    sources:
+      - type: git
+        url: https://gitlab.freedesktop.org/poppler/poppler.git
+        tag: poppler-26.01.0
+
+  - name: readbok
+    buildsystem: simple
+    build-commands:
+      - cargo build --release
+      - install -Dm755 target/release/readbok /app/bin/readbok
+      - install -Dm644 data/io.github.readbok.Readbok.desktop /app/share/applications/io.github.readbok.Readbok.desktop
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - build-flatpak
+          - .flatpak-builder

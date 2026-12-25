@@ -33,6 +33,10 @@ sudo apt install libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libpoppler-g
 - Thanh bên có ba tab: Mục lục, Ghi chú (lọc được), Đánh dấu.
 - Ghi chú lưu ở `~/.local/share/readbok/notes/`, đi theo nội dung file: đổi tên hay chuyển chỗ sách vẫn còn. PDF bản scan không bôi đen được.
 
+## Flatpak
+
+`data/io.github.readbok.Readbok.yml` là cấu hình Flatpak, **chưa build thử**; lệnh build nằm ở đầu file.
+
 ## Hiệu năng đã đo (2026-12-24)
 
 Bản release, sách mẫu nhỏ, **màn hình ảo Xvfb, vẽ bằng CPU**, máy 20 nhân. Số trên màn hình thật sẽ khác.

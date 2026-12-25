@@ -221,12 +221,14 @@ pub fn epub_css(a: &Appearance) -> String {
     } else {
         ""
     };
+    // Màu bôi đen mặc định của WebKit gần như biến mất trên nền tối.
+    let selection = if p.dark { "::selection { background: rgba(98, 160, 234, 0.45); }\n" } else { "" };
     format!(
         "html, body {{ background: {bg} !important; color: {fg} !important; }}\n\
          body * {{ background-color: transparent !important; color: {fg} !important; }}\n\
          html {{ font-size: {size}px; }}\n\
          p, li, blockquote, dd {{ line-height: {lh} !important; }}\n\
-         {align}{hyphens}{images}{family}",
+         {align}{hyphens}{images}{selection}{family}",
         size = a.font_size,
         lh = a.line_height,
         family = family.unwrap_or_default(),
@@ -384,5 +386,12 @@ mod tests {
         let big = Appearance { pdf_zoom: PdfZoom::Percent(9999), font_size: 40, ..a };
         assert_eq!(big.clone().clamped().pdf_zoom, PdfZoom::Percent(400));
         assert_eq!(big.zoomed(false, 1).font_size, 40);
+    }
+
+    #[test]
+    fn selected_text_stays_visible_on_dark_paper() {
+        let dark = Appearance { theme: Theme::from_preset(Preset::Dark), ..Appearance::default() };
+        assert!(epub_css(&dark).contains("::selection"));
+        assert!(!epub_css(&Appearance::default()).contains("::selection"));
     }
 }

@@ -14,9 +14,9 @@ use crate::theme::{Appearance, Palette, PdfLayout, PdfZoom, Preset, ReadingMode,
 /// CSS cho cửa sổ và thanh công cụ, để cùng màu với trang sách.
 pub fn theme_css(p: &Palette) -> String {
     format!(
-        "window.readbok, window.readbok headerbar, window.readbok .bottom-bar, window.readbok .book-sidebar {{ background-color: {}; color: {}; }}\n\
-         window.readbok .book-sidebar list {{ background-color: transparent; }}\n\
-         window.readbok .book-sidebar .card button, window.readbok .book-sidebar list button {{ font-weight: normal; }}",
+        "window.ridbuk, window.ridbuk headerbar, window.ridbuk .bottom-bar, window.ridbuk .book-sidebar {{ background-color: {}; color: {}; }}\n\
+         window.ridbuk .book-sidebar list {{ background-color: transparent; }}\n\
+         window.ridbuk .book-sidebar .card button, window.ridbuk .book-sidebar list button {{ font-weight: normal; }}",
         p.bg.hex(),
         p.fg.hex()
     )

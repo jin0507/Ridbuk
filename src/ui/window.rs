@@ -108,7 +108,7 @@ pub struct ReaderWindow {
 
 impl ReaderWindow {
     pub fn new(app: &adw::Application, store: Rc<Store>) -> ReaderWindow {
-        let title = adw::WindowTitle::new("Readbok", "");
+        let title = adw::WindowTitle::new("Ridbuk", "");
         let header = adw::HeaderBar::builder().title_widget(&title).build();
         let back_button = gtk::Button::from_icon_name("go-home-symbolic");
         back_button.set_tooltip_text(Some("Về thư viện"));
@@ -275,12 +275,12 @@ impl ReaderWindow {
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
-            .title("Readbok")
+            .title("Ridbuk")
             .default_width(1000)
             .default_height(720)
             .content(&toolbar)
             .build();
-        window.add_css_class("readbok");
+        window.add_css_class("ridbuk");
         let colours = gtk::CssProvider::new();
         gtk::style_context_add_provider_for_display(
             &gtk::prelude::WidgetExt::display(&window),
@@ -850,7 +850,7 @@ impl Inner {
         ] {
             widget.set_visible(false);
         }
-        self.title.set_title("Readbok");
+        self.title.set_title("Ridbuk");
         self.title.set_subtitle("");
         self.detail.set_label("");
         self.update_bars();
@@ -1052,7 +1052,7 @@ impl Inner {
                 .filter(|file| file.len() <= 10 << 20)
                 .and_then(|_| std::fs::read_to_string(&path).ok());
             let Some((book, items)) = text.as_deref().and_then(parse_export) else {
-                return inner.alert("Không nhập được", "File này không phải bản xuất ghi chú của Readbok.");
+                return inner.alert("Không nhập được", "File này không phải bản xuất ghi chú của Ridbuk.");
             };
             let ours = inner.current.borrow().as_ref().and_then(|c| c.notes.as_ref()).map(|(id, _)| id.clone());
             let Some(ours) = ours else { return };

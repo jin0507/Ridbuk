@@ -1,6 +1,6 @@
-# Readbok: tô sáng và ghi chú
+# Ridbuk: tô sáng và ghi chú
 
-Ngày: 2026-12-24. Bổ sung cho [thiết kế bản đầu](2026-12-24-readbok-design.md). Các mục **(đề xuất)** do người viết tự điền, có thể sửa.
+Ngày: 2026-12-24. Bổ sung cho [thiết kế bản đầu](2026-12-24-ridbuk-design.md). Các mục **(đề xuất)** do người viết tự điền, có thể sửa.
 
 ## Mục đích
 
@@ -64,6 +64,6 @@ EPUB dùng cơ chế tô sáng có sẵn của foliate-js.
 
 ## Dữ liệu và lỗi
 
-- Mỗi cuốn một file `~/.local/share/readbok/notes/<md5 nội dung>.json`.
+- Mỗi cuốn một file `~/.local/share/ridbuk/notes/<md5 nội dung>.json`.
 - File ghi chú hỏng được đổi thành `.bak`, không bị ghi đè.
 - Không lưu được thì báo cho người dùng, không chỉ ghi ra log.

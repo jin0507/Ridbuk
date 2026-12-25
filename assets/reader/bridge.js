@@ -4,7 +4,7 @@ import { Overlayer } from './vendor/foliate-js/overlayer.js'
 import { findMatches, joinChapters, joinPieces, plainText } from './search-text.js'
 import { canTurn, edgeTurn } from './turn.js'
 
-const send = message => webkit.messageHandlers.readbok.postMessage(JSON.stringify(message))
+const send = message => webkit.messageHandlers.ridbuk.postMessage(JSON.stringify(message))
 const fail = error => send({ type: 'error', message: String(error?.message ?? error) })
 
 let view
@@ -222,7 +222,7 @@ const onWheel = event => {
 const open = async args => {
     options = args
     marks = new Map((args.highlights ?? []).map(item => [item.cfi, item]))
-    const response = await fetch('readbok://app/book')
+    const response = await fetch('ridbuk://app/book')
     if (!response.ok) throw new Error('không đọc được file')
     // Đuôi tên file cho foliate-js biết đây là loại sách nào.
     const file = new File([await response.blob()], args.fileName)
@@ -285,7 +285,7 @@ const open = async args => {
     await view.init({ lastLocation, showTextStart: true })
 }
 
-globalThis.readbok = {
+globalThis.ridbuk = {
     open: args => { open(args).catch(fail) },
     next: () => { turn(1) },
     prev: () => { turn(-1) },

@@ -70,7 +70,7 @@ fn epub() -> Result<(), Box<dyn Error>> {
     add(
         "book.opf",
         format!(
-            r#"<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:readbok:sample</dc:identifier><dc:title>Sách mẫu tiếng Việt</dc:title><dc:creator>Readbok</dc:creator><dc:language>vi</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>{manifest}</manifest><spine>{spine}</spine></package>"#
+            r#"<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:ridbuk:sample</dc:identifier><dc:title>Sách mẫu tiếng Việt</dc:title><dc:creator>Ridbuk</dc:creator><dc:language>vi</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>{manifest}</manifest><spine>{spine}</spine></package>"#
         )
         .as_bytes(),
     )?;

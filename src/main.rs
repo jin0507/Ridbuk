@@ -6,10 +6,10 @@ use gtk::{gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
 
-use readbok::store::Store;
-use readbok::ui::window::ReaderWindow;
+use ridbuk::store::{Store, adopt_dir};
+use ridbuk::ui::window::ReaderWindow;
 
-const APP_ID: &str = "io.github.readbok.Readbok";
+const APP_ID: &str = "io.github.ridbuk.Ridbuk";
 
 fn main() -> glib::ExitCode {
     // GApplication lo việc chỉ có một tiến trình: lần chạy sau chuyển file sang đây.
@@ -25,10 +25,13 @@ fn main() -> glib::ExitCode {
             *slot = None;
         }
         slot.get_or_insert_with(|| {
-            let store = Store::new(
-                glib::user_config_dir().join("readbok"),
-                glib::user_data_dir().join("readbok"),
-            );
+            let dirs = [glib::user_config_dir(), glib::user_data_dir()];
+            // App từng tên là Readbok: nhận lại cài đặt, thư viện và ghi chú cũ.
+            for dir in &dirs {
+                adopt_dir(&dir.join("readbok"), &dir.join("ridbuk"));
+            }
+            let [config, data] = dirs.map(|d| d.join("ridbuk"));
+            let store = Store::new(config, data);
             ReaderWindow::new(app, Rc::new(store))
         })
         .clone()

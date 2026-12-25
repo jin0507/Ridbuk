@@ -92,7 +92,7 @@ pub fn parse(body: &[u8]) -> Result<String, Refusal> {
 pub async fn translate(text: String, from: &'static str) -> Result<String, Refusal> {
     let session = soup::Session::new();
     session.set_timeout(15);
-    session.set_user_agent("readbok");
+    session.set_user_agent("ridbuk");
     let text: String = text.chars().take(MAX_CHARS).collect();
     let mut done = Vec::new();
     for chunk in chunks(&text) {

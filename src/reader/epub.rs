@@ -21,8 +21,8 @@ use crate::theme::{Appearance, epub_css, palette};
 
 static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
-const SCHEME: &str = "readbok";
-const PAGE: &str = "readbok://app/reader/index.html";
+const SCHEME: &str = "ridbuk";
+const PAGE: &str = "ridbuk://app/reader/index.html";
 
 #[derive(Deserialize)]
 struct TocMessage {
@@ -206,7 +206,7 @@ fn options(a: &Appearance) -> serde_json::Value {
     json!({ "css": epub_css(a), "margin": a.margin, "columns": a.columns, "dark": palette(&a.theme).dark, "scrolled": a.scrolled, "maxWidth": a.max_width })
 }
 
-/// File của app và cuốn sách đang mở, phục vụ qua `readbok://app/`.
+/// File của app và cuốn sách đang mở, phục vụ qua `ridbuk://app/`.
 fn serve(request: &webkit6::URISchemeRequest, book: &RefCell<Option<PathBuf>>) {
     let path = request.path().unwrap_or_default();
     let path = path.trim_start_matches('/');
@@ -286,7 +286,7 @@ impl EpubReader {
                 .and_then(|a| a.clone().request())
                 .and_then(|r| r.uri());
             match uri {
-                Some(uri) if !["readbok:", "blob:", "about:"].iter().any(|s| uri.starts_with(s)) => {
+                Some(uri) if !["ridbuk:", "blob:", "about:"].iter().any(|s| uri.starts_with(s)) => {
                     decision.ignore();
                     true
                 }
@@ -352,12 +352,12 @@ impl Inner {
         }
     }
 
-    /// Gọi `readbok.<name>(arg)` trong trang. Tham số đi qua JSON nên không chèn được mã.
+    /// Gọi `ridbuk.<name>(arg)` trong trang. Tham số đi qua JSON nên không chèn được mã.
     fn call(&self, name: &str, arg: &serde_json::Value) {
         if !self.booted.get() {
             return;
         }
-        let script = format!("readbok.{name}({arg})");
+        let script = format!("ridbuk.{name}({arg})");
         self.view.evaluate_javascript(&script, None, None, gio::Cancellable::NONE, |result| {
             if let Err(e) = result {
                 eprintln!("Lỗi trong trang sách: {e}");
@@ -554,9 +554,9 @@ mod tests {
         let csp = page.split("content=\"default-src").nth(1).unwrap().split('"').next().unwrap();
         for directive in csp.split(';').map(str::trim) {
             if ["script-src", "style-src", "img-src", "font-src"].iter().any(|d| directive.starts_with(d)) {
-                // Chỉ file của app (dưới reader/), không bao giờ là readbok://app/book.
+                // Chỉ file của app (dưới reader/), không bao giờ là ridbuk://app/book.
                 assert!(
-                    directive.split(' ').skip(1).all(|s| !s.starts_with("readbok") || s == "readbok://app/reader/"),
+                    directive.split(' ').skip(1).all(|s| !s.starts_with("ridbuk") || s == "ridbuk://app/reader/"),
                     "{directive}"
                 );
             }

@@ -1,14 +1,14 @@
 # Gói Flatpak. CHƯA build thử. Cần flatpak-builder, GNOME SDK 51 và rust-stable:
 #   flatpak install flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//25.08
-#   flatpak-builder --user --install --force-clean build-flatpak data/io.github.readbok.Readbok.yml
+#   flatpak-builder --user --install --force-clean build-flatpak data/io.github.ridbuk.Ridbuk.yml
 # Lúc build cargo tải crate từ mạng; đưa lên Flathub thì phải đổi sang nguồn crate khai sẵn.
-app-id: io.github.readbok.Readbok
+app-id: io.github.ridbuk.Ridbuk
 runtime: org.gnome.Platform
 runtime-version: '51'
 sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
-command: readbok
+command: ridbuk
 
 finish-args:
   - --socket=wayland
@@ -25,7 +25,7 @@ build-options:
   build-args:
     - --share=network
   env:
-    CARGO_HOME: /run/build/readbok/cargo
+    CARGO_HOME: /run/build/ridbuk/cargo
 
 modules:
   # Runtime GNOME không kèm poppler-glib.
@@ -47,13 +47,13 @@ modules:
         url: https://gitlab.freedesktop.org/poppler/poppler.git
         tag: poppler-26.01.0
 
-  - name: readbok
+  - name: ridbuk
     buildsystem: simple
     build-commands:
       - cargo build --release
-      - install -Dm755 target/release/readbok /app/bin/readbok
-      - install -Dm644 data/io.github.readbok.Readbok.desktop /app/share/applications/io.github.readbok.Readbok.desktop
-      - install -Dm644 data/icons/io.github.readbok.Readbok.svg /app/share/icons/hicolor/scalable/apps/io.github.readbok.Readbok.svg
+      - install -Dm755 target/release/ridbuk /app/bin/ridbuk
+      - install -Dm644 data/io.github.ridbuk.Ridbuk.desktop /app/share/applications/io.github.ridbuk.Ridbuk.desktop
+      - install -Dm644 data/icons/io.github.ridbuk.Ridbuk.svg /app/share/icons/hicolor/scalable/apps/io.github.ridbuk.Ridbuk.svg
     sources:
       - type: dir
         path: ..

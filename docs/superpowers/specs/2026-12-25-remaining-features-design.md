@@ -9,6 +9,6 @@ Người dùng yêu cầu làm hết trong một lần; các lựa chọn dướ
 | Ghi chú vào PDF | Lưu **bản sao** có chú thích chuẩn PDF | File gốc không bao giờ bị sửa |
 | Đồng bộ | Thư mục do người dùng chọn, mỗi sách một file JSON; lần sửa hay xóa mới hơn thắng | Dựa vào đồng hồ hai máy; không đồng bộ file sách, cài đặt; chỗ đọc chỉ nhảy theo lúc mở sách |
 | PDF hai trang, cuộn | `pdf_layout.rs` xếp trang lên một khung vẽ | Bôi đen chỉ trong một trang |
-| Flatpak | `data/io.github.readbok.Readbok.yml` | Chưa build thử |
+| Flatpak | `data/io.github.ridbuk.Ridbuk.yml` | Chưa build thử |
 
 Chưa làm: đo tốc độ so với Foliate (chạy Foliate sẽ thêm sách mẫu vào thư viện của người dùng, cần hỏi trước).

@@ -14,7 +14,7 @@
 
 - Không sửa file sách. Chữ trên giao diện bằng tiếng Việt.
 - Giữ nguyên CSP và proxy chặn mạng của trình đọc EPUB.
-- Test dùng thư mục tạm, không đụng `~/.config/readbok` hay `~/.local/share/readbok`.
+- Test dùng thư mục tạm, không đụng `~/.config/ridbuk` hay `~/.local/share/ridbuk`.
 
 ## Review Focus
 

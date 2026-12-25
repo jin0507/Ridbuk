@@ -1,4 +1,4 @@
-# Readbok: app đọc EPUB và PDF trên Linux
+# Ridbuk: app đọc EPUB và PDF trên Linux
 
 Ngày: 2026-12-24. Trạng thái: chờ duyệt.
 
@@ -20,7 +20,7 @@ Giữ sự đơn giản, dễ dùng của Foliate, nhưng cho chỉnh được n
 ```
 Thư viện                              Đọc sách
 ┌──────────────────────────────┐      ┌──────────────────────────────┐
-│ [+ Mở sách]        Readbok   │      │ ‹ ☰ Mục lục   Tên sách  🔖 Aa│
+│ [+ Mở sách]        Ridbuk   │      │ ‹ ☰ Mục lục   Tên sách  🔖 Aa│
 │ ┌────┐  ┌────┐  ┌────┐       │      │                              │
 │ │bìa │  │bìa │  │bìa │       │      │     nội dung trang sách      │
 │ └────┘  └────┘  └────┘       │      │                              │
@@ -89,7 +89,7 @@ Giới hạn cần biết: phần EPUB dùng WebKit giống Foliate, nên khi đ
 | Trình đọc EPUB | Phân trang, mục lục, vị trí (CFI), áp kiểu chữ và màu | webkit6 + foliate-js (MIT, đóng gói kèm app) |
 | Trình đọc PDF | Dựng trang, mục lục, thu phóng, đổi màu | poppler-rs, cairo |
 | Theme | Tính màu từ các thanh chỉnh, sinh CSS cho EPUB và phép hòa màu cho PDF | Rust thuần, không phụ thuộc giao diện |
-| Lưu trữ | Cài đặt, theme riêng, thư viện, vị trí đọc, đánh dấu trang | File JSON trong `~/.config/readbok` và `~/.local/share/readbok` |
+| Lưu trữ | Cài đặt, theme riêng, thư viện, vị trí đọc, đánh dấu trang | File JSON trong `~/.config/ridbuk` và `~/.local/share/ridbuk` |
 
 Hai trình đọc cùng một giao diện chung: mở sách, trang trước/sau, đi đến vị trí, lấy mục lục, áp theme. Vỏ app không cần biết đang đọc loại nào.
 

@@ -2,7 +2,7 @@
 
 ## Mục đích
 
-Làm nốt những việc Foliate có mà Readbok còn thiếu, giữ app nhẹ và chỉ ra mạng khi người đọc bấm.
+Làm nốt những việc Foliate có mà Ridbuk còn thiếu, giữ app nhẹ và chỉ ra mạng khi người đọc bấm.
 
 ## Cách làm đã chọn
 

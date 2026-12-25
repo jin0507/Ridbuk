@@ -155,6 +155,16 @@ impl NoteKeeper {
     }
 }
 
+/// Chuyển thư mục dữ liệu mang tên cũ sang tên mới. Tên mới đã có thì để nguyên cả hai.
+pub fn adopt_dir(old: &Path, new: &Path) {
+    if new.exists() || !old.is_dir() {
+        return;
+    }
+    if let Err(e) = fs::rename(old, new) {
+        eprintln!("không chuyển được {} sang {}: {e}", old.display(), new.display());
+    }
+}
+
 pub struct Store {
     config_dir: PathBuf,
     data_dir: PathBuf,
@@ -586,4 +596,22 @@ mod tests {
         assert_eq!(result, Err(Damaged { backup: None }));
         assert_eq!(std::fs::read(&file).unwrap(), b"{hong2");
     }
+    #[test]
+    fn data_under_the_old_name_is_taken_over_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("cu"), tmp.path().join("moi"));
+        fs::create_dir_all(old.join("notes")).unwrap();
+        fs::write(old.join("notes/a.json"), "ghi chú").unwrap();
+        adopt_dir(&old, &new);
+        assert_eq!(fs::read_to_string(new.join("notes/a.json")).unwrap(), "ghi chú");
+        assert!(!old.exists());
+
+        // Đã có dữ liệu dưới tên mới thì không đụng tới bên nào.
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("library.json"), "cũ").unwrap();
+        adopt_dir(&old, &new);
+        assert!(old.join("library.json").exists());
+        assert!(!new.join("library.json").exists());
+    }
+
 }

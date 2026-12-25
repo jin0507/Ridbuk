@@ -7,12 +7,10 @@ use gtk4::glib::{self, translate::ToGlibPtr};
 use poppler::ffi;
 
 use crate::notes::{Anchor, Highlight, Mark, PdfRect};
+use crate::reader::pdf_layout::{MAX_SIDE, scale as page_scale};
 use crate::reader::pdf_marks::bounds;
 use crate::reader::{Location, OpenError, TocEntry};
 use crate::theme::{Palette, PdfZoom, Rgb, recolor_argb32};
-
-/// Cạnh lớn nhất của ảnh trang, để trang khổng lồ không ngốn hết bộ nhớ.
-const MAX_SIDE: f64 = 8192.0;
 
 /// Pixel cairo ARGB32 (byte theo thứ tự B, G, R, A).
 pub struct PageImage {
@@ -52,6 +50,13 @@ impl PdfDoc {
             }),
             Err(e) => Err(damaged(e.to_string())),
         }
+    }
+
+    /// Cỡ từng trang (điểm PDF).
+    pub fn sizes(&self) -> Vec<(f64, f64)> {
+        (0..self.doc.n_pages())
+            .map(|i| self.doc.page(i).map_or((595.0, 842.0), |p| p.size()))
+            .collect()
     }
 
     pub fn pages(&self) -> u32 {
@@ -182,13 +187,7 @@ impl PdfDoc {
         if !(pw > 0.0 && ph > 0.0) {
             return Err(OpenError::Damaged("trang không có kích thước".into()));
         }
-        let by_width = f64::from(view_w.max(1)) / pw;
-        let scale = match zoom {
-            PdfZoom::FitWidth => by_width,
-            PdfZoom::FitPage => by_width.min(f64::from(view_h.max(1)) / ph),
-            PdfZoom::Percent(p) => by_width * f64::from(p) / 100.0,
-        }
-        .min(MAX_SIDE / pw.max(ph));
+        let scale = page_scale((pw, ph), (f64::from(view_w), f64::from(view_h)), zoom);
         let width = ((pw * scale).round() as i32).max(1);
         let height = ((ph * scale).round() as i32).max(1);
 

@@ -9,7 +9,7 @@ use gtk4 as gtk;
 
 use crate::reader::Format;
 use crate::store::Settings;
-use crate::theme::{Appearance, Palette, PdfZoom, Preset, ReadingMode, Rgb, Theme, palette};
+use crate::theme::{Appearance, Palette, PdfLayout, PdfZoom, Preset, ReadingMode, Rgb, Theme, palette};
 
 /// CSS cho cửa sổ và thanh công cụ, để cùng màu với trang sách.
 pub fn theme_css(p: &Palette) -> String {
@@ -29,6 +29,8 @@ const PRESETS: [(Preset, &str); 4] = [
     (Preset::Dark, "Tối"),
 ];
 const BOOK_FONT: &str = "Theo sách";
+const PDF_LAYOUTS: [(PdfLayout, &str); 3] =
+    [(PdfLayout::One, "Một trang"), (PdfLayout::Two, "Hai trang"), (PdfLayout::Scroll, "Cuộn")];
 const MODES: [(ReadingMode, &str); 3] = [
     (ReadingMode::OnePage, "Một trang"),
     (ReadingMode::TwoPages, "Hai trang"),
@@ -382,6 +384,16 @@ fn pdf_rows(content: &gtk::Box, controls: &Rc<Controls>, now: &Appearance) {
         list.set_selected(2);
         c.change(|a| a.pdf_zoom = PdfZoom::Percent(s.value_as_int() as u32));
     });
+    let layout = gtk::DropDown::from_strings(&PDF_LAYOUTS.map(|(_, label)| label));
+    let selected = PDF_LAYOUTS.iter().position(|(l, _)| *l == now.pdf_layout).unwrap_or(0);
+    layout.set_selected(selected as u32);
+    let c = controls.clone();
+    layout.connect_selected_notify(move |d| {
+        if let Some(&(layout, _)) = PDF_LAYOUTS.get(d.selected() as usize) {
+            c.change(|a| a.pdf_layout = layout);
+        }
+    });
+    row(content, "Cách đọc", &layout);
     row(content, "Thu phóng", &zoom);
     row(content, "Phóng %", &percent);
 

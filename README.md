@@ -14,7 +14,7 @@ sudo apt install libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libpoppler-g
 ## Dùng
 
 - Mở sách: nút "Mở sách", kéo thả file, hoặc "Mở bằng" trong trình quản lý file.
-- Lật trang: ← → PageUp PageDown, nút ‹ ›, thanh kéo, lăn chuột. PDF: cuộn tới mép trang rồi lăn tiếp thì sang trang.
+- Lật trang: ← → PageUp PageDown, nút ‹ ›, thanh kéo, lăn chuột. PDF: cuộn tới mép trang rồi lăn tiếp thì sang trang. "Aa" → Trang (PDF) có "Cách đọc": một trang, hai trang, hoặc cuộn liên tục.
 - F11 toàn màn hình, Esc để thoát.
 - "Aa": màu giấy, độ vàng, độ sáng, màu tự chọn, theme riêng, kiểu chữ (EPUB), thu phóng (PDF).
 - Tìm trong sách: nút kính lúp hoặc Ctrl+F. Gõ đúng dấu; hoa thường như nhau.

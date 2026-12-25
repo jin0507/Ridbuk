@@ -125,6 +125,7 @@ pub struct Appearance {
     pub columns: u8,
     pub pdf_zoom: PdfZoom,
     pub pdf_keep_colors: bool,
+    pub pdf_layout: PdfLayout,
     /// EPUB: cuộn thay vì lật trang.
     pub scrolled: bool,
     pub hyphenate: bool,
@@ -148,6 +149,7 @@ impl Default for Appearance {
             columns: 2,
             pdf_zoom: PdfZoom::FitWidth,
             pdf_keep_colors: false,
+            pdf_layout: PdfLayout::One,
             scrolled: false,
             hyphenate: true,
             max_width: 720,
@@ -155,6 +157,15 @@ impl Default for Appearance {
             invert_images: false,
         }
     }
+}
+
+/// Cách xếp trang PDF.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum PdfLayout {
+    #[default]
+    One,
+    Two,
+    Scroll,
 }
 
 /// Cách xếp trang EPUB; lưu trong `columns` và `scrolled`.

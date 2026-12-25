@@ -9,7 +9,7 @@ use gtk4 as gtk;
 
 use crate::reader::Format;
 use crate::store::Settings;
-use crate::theme::{Appearance, Palette, PdfZoom, Preset, Rgb, Theme, palette};
+use crate::theme::{Appearance, Palette, PdfZoom, Preset, ReadingMode, Rgb, Theme, palette};
 
 /// CSS cho cửa sổ và thanh công cụ, để cùng màu với trang sách.
 pub fn theme_css(p: &Palette) -> String {
@@ -29,6 +29,11 @@ const PRESETS: [(Preset, &str); 4] = [
     (Preset::Dark, "Tối"),
 ];
 const BOOK_FONT: &str = "Theo sách";
+const MODES: [(ReadingMode, &str); 3] = [
+    (ReadingMode::OnePage, "Một trang"),
+    (ReadingMode::TwoPages, "Hai trang"),
+    (ReadingMode::Scrolled, "Cuộn"),
+];
 
 type OnChange = Rc<dyn Fn(&Appearance)>;
 
@@ -302,6 +307,17 @@ fn epub_rows(content: &gtk::Box, controls: &Rc<Controls>, now: &Appearance) {
     });
     row(content, "Font", &font);
 
+    let mode = gtk::DropDown::from_strings(&MODES.map(|(_, label)| label));
+    let selected = MODES.iter().position(|(m, _)| *m == now.reading_mode()).unwrap_or(0);
+    mode.set_selected(selected as u32);
+    let c = controls.clone();
+    mode.connect_selected_notify(move |d| {
+        if let Some(&(mode, _)) = MODES.get(d.selected() as usize) {
+            c.change(|a| a.set_reading_mode(mode));
+        }
+    });
+    row(content, "Cách đọc", &mode);
+
     let size = gtk::SpinButton::with_range(10.0, 40.0, 1.0);
     size.set_value(f64::from(now.font_size));
     let c = controls.clone();
@@ -324,12 +340,6 @@ fn epub_rows(content: &gtk::Box, controls: &Rc<Controls>, now: &Appearance) {
     justify.connect_toggled(move |b| c.change(|a| a.justify = b.is_active()));
     content.append(&justify);
 
-    let columns = gtk::SpinButton::with_range(1.0, 2.0, 1.0);
-    columns.set_value(f64::from(now.columns));
-    let c = controls.clone();
-    columns.connect_value_changed(move |s| c.change(|a| a.columns = s.value_as_int() as u8));
-    row(content, "Số cột", &columns);
-
     let width = slider(400.0, 1400.0, 20.0, f64::from(now.max_width));
     let c = controls.clone();
     width.connect_value_changed(move |s| c.change(|a| a.max_width = s.value().round() as u32));
@@ -340,12 +350,6 @@ fn epub_rows(content: &gtk::Box, controls: &Rc<Controls>, now: &Appearance) {
     let c = controls.clone();
     hyphenate.connect_toggled(move |b| c.change(|a| a.hyphenate = b.is_active()));
     content.append(&hyphenate);
-
-    let scrolled = gtk::CheckButton::with_label("Cuộn thay vì lật trang");
-    scrolled.set_active(now.scrolled);
-    let c = controls.clone();
-    scrolled.connect_toggled(move |b| c.change(|a| a.scrolled = b.is_active()));
-    content.append(&scrolled);
 
     let invert = gtk::CheckButton::with_label("Đảo màu ảnh ở nền tối");
     invert.set_active(now.invert_images);

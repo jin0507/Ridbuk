@@ -157,7 +157,33 @@ impl Default for Appearance {
     }
 }
 
+/// Cách xếp trang EPUB; lưu trong `columns` và `scrolled`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReadingMode {
+    OnePage,
+    TwoPages,
+    Scrolled,
+}
+
 impl Appearance {
+    pub fn reading_mode(&self) -> ReadingMode {
+        match (self.scrolled, self.columns) {
+            (true, _) => ReadingMode::Scrolled,
+            (false, 1) => ReadingMode::OnePage,
+            _ => ReadingMode::TwoPages,
+        }
+    }
+
+    pub fn set_reading_mode(&mut self, mode: ReadingMode) {
+        self.scrolled = mode == ReadingMode::Scrolled;
+        match mode {
+            ReadingMode::OnePage => self.columns = 1,
+            ReadingMode::TwoPages => self.columns = 2,
+            // Cuộn luôn là một cột; giữ lựa chọn cũ để quay lại.
+            ReadingMode::Scrolled => {}
+        }
+    }
+
     pub fn clamped(self) -> Appearance {
         let d = Appearance::default();
         let preset = Theme::from_preset(self.theme.preset);
@@ -332,6 +358,27 @@ mod tests {
         assert!(on.contains("hyphens: auto"));
         let off = epub_css(&Appearance { hyphenate: false, ..Appearance::default() });
         assert!(off.contains("hyphens: manual") && !off.contains("hyphens: auto"));
+    }
+
+    #[test]
+    fn reading_mode_follows_the_stored_fields() {
+        let mut a = Appearance::default();
+        assert_eq!(a.reading_mode(), ReadingMode::TwoPages);
+        a.columns = 1;
+        assert_eq!(a.reading_mode(), ReadingMode::OnePage);
+        a.scrolled = true;
+        assert_eq!(a.reading_mode(), ReadingMode::Scrolled);
+    }
+
+    #[test]
+    fn choosing_a_reading_mode_sets_the_fields() {
+        let mut a = Appearance::default();
+        for mode in [ReadingMode::OnePage, ReadingMode::TwoPages, ReadingMode::Scrolled] {
+            a.set_reading_mode(mode);
+            assert_eq!(a.reading_mode(), mode);
+        }
+        a.set_reading_mode(ReadingMode::OnePage);
+        assert_eq!((a.columns, a.scrolled), (1, false));
     }
 
     #[test]

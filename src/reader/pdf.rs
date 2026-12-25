@@ -15,6 +15,7 @@ use gtk::prelude::*;
 use crate::reader::pdf_core::{PageImage, PdfDoc, PdfError, clamp_page, page_fraction};
 use crate::notes::{Anchor, Highlight, Mark, PdfRect};
 use crate::reader::pdf_marks::{bounds, draw, hit_test};
+use crate::reader::wheel::Wheel;
 use crate::reader::{Hit, Location, MAX_HITS, OpenError, Reader, ReaderEvent, ScreenRect, TocEntry};
 use crate::theme::Rgb;
 use crate::theme::{Appearance, Palette, PdfZoom, palette};
@@ -303,6 +304,7 @@ impl PdfReader {
             inner.paint(cx);
         });
         inner.watch_mouse();
+        inner.watch_wheel();
 
         let weak = Rc::downgrade(&inner);
         probe.connect_resize(move |area, width, height| {
@@ -366,6 +368,45 @@ impl Inner {
     }
 
     /// Kéo để bôi đen; bấm vào đoạn đã đánh dấu để sửa.
+    /// Lăn quá mép trang thì sang trang; còn lại để khung cuộn tự lo.
+    fn watch_wheel(self: &Rc<Self>) {
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        let wheel = RefCell::new(Wheel::default());
+        scroll.connect_scroll(move |event, _, dy| {
+            let Some(inner) = weak.upgrade() else { return glib::Propagation::Proceed };
+            // Ctrl + lăn không phải để lật trang.
+            if event.current_event_state().contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            let adjustment = inner.scrolled.vadjustment();
+            let at = (adjustment.value(), adjustment.upper(), adjustment.page_size());
+            let pixels = event.unit() == gtk::gdk::ScrollUnit::Surface;
+            let now = (glib::monotonic_time() / 1000) as u64;
+            let Some(direction) = wheel.borrow_mut().push(dy, pixels, now, at) else {
+                return glib::Propagation::Proceed;
+            };
+            inner.turn(direction);
+            glib::Propagation::Stop
+        });
+        self.scrolled.add_controller(scroll);
+    }
+
+    /// Sang trang bằng lăn chuột; lùi lại thì tới cuối trang trước.
+    fn turn(&self, direction: i8) {
+        let page = self.page.get();
+        let target = page.saturating_add_signed(i32::from(direction));
+        if target == page || target >= self.pages.get() {
+            return;
+        }
+        if direction < 0 {
+            // Số rất lớn: khung cuộn tự dừng ở cuối trang.
+            self.scroll_to.set(Some((target, 1e9)));
+        }
+        self.show_page(target);
+    }
+
     fn watch_mouse(self: &Rc<Self>) {
         self.canvas.set_cursor_from_name(Some("text"));
         let gesture = gtk::GestureDrag::new();

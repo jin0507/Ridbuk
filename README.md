@@ -14,13 +14,13 @@ sudo apt install libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libpoppler-g
 ## Dùng
 
 - Mở sách: nút "Mở sách", kéo thả file, hoặc "Mở bằng" trong trình quản lý file.
-- Lật trang: ← → PageUp PageDown, nút ‹ ›, thanh kéo; EPUB lăn chuột được.
+- Lật trang: ← → PageUp PageDown, nút ‹ ›, thanh kéo, lăn chuột. PDF: cuộn tới mép trang rồi lăn tiếp thì sang trang.
 - F11 toàn màn hình, Esc để thoát.
 - "Aa": màu giấy, độ vàng, độ sáng, màu tự chọn, theme riêng, kiểu chữ (EPUB), thu phóng (PDF).
 - Tìm trong sách: nút kính lúp hoặc Ctrl+F. Gõ đúng dấu; hoa thường như nhau.
 - Thanh trên và dưới tự ẩn khi đọc, rê chuột sát mép thì hiện. Tắt ở "Aa" → Trang.
 - Thanh tiến độ có vạch chia phần; nhảy đi đâu cũng có nút quay lại. ⓘ xem thông tin sách.
-- "Aa" → Trang: cuộn thay vì lật trang, ngắt từ, bề rộng cột (EPUB).
+- "Aa" → Trang (EPUB): "Cách đọc" (một trang, hai trang, cuộn), ngắt từ, bề rộng cột. Cửa sổ dọc thì "Hai trang" cũng chỉ hiện một.
 - Thư viện có ô tìm theo tên sách, tác giả (gõ không dấu cũng ra).
 - Ghi chú: nút ⋮ ở tab Ghi chú để xuất Markdown/JSON hoặc nhập lại. "Trích dẫn" chép kèm nguồn.
 - Ctrl +/-/0 phóng to, thu nhỏ, về mặc định. "Aa" → Trang có "Đảo màu ảnh ở nền tối" (EPUB).

@@ -1,4 +1,4 @@
-# Tra cứu, đọc thành tiếng, tải sách, in EPUB
+# Tra cứu, tải sách, in EPUB
 
 ## Mục đích
 
@@ -11,11 +11,8 @@ Làm nốt những việc Foliate có mà Readbok còn thiếu, giữ app nhẹ 
   không cần khóa API. Cách khác (gọi API trong app) cần mạng và khóa, nên không chọn.
 - Kho sách: nút "Tải sách" ở màn hình thư viện mở Project Gutenberg, Standard Ebooks,
   Wikisource tiếng Việt trong trình duyệt. App không tải file.
-- Đọc thành tiếng: `spd-say` có sẵn trên máy, chạy offline. Đọc từ trang đang mở, hết
-  trang thì tự lật; dừng ở cuối sách, khi đóng/đổi sách, hoặc khi bấm lại. Không có
-  `spd-say` thì ẩn nút.
 - In EPUB: chỉ in chữ của chương đang đọc (hộp in của GTK). In PDF giữ như cũ.
 
 ## Không làm
 
-Giọng đọc riêng, chỉnh tốc độ đọc, từ điển offline, in cả cuốn EPUB hoặc in kèm ảnh.
+Đọc thành tiếng (đã làm rồi gỡ theo yêu cầu, 2026-12-25), từ điển offline, in cả cuốn EPUB hoặc in kèm ảnh.

@@ -7,7 +7,7 @@ use gtk::{gdk, glib, pango};
 use gtk::prelude::*;
 use gtk4 as gtk;
 
-use crate::external::{Lookup, Speaker};
+use crate::external::Lookup;
 use crate::notes::{Highlight, Mark};
 use crate::reader::ScreenRect;
 use crate::theme::Rgb;
@@ -17,7 +17,6 @@ pub enum MarkAction {
     Create,
     /// Mở trang tra cứu trong trình duyệt.
     Lookup(Lookup, String),
-    Speak(String),
     Copy(String),
     /// Chép kèm nguồn; `label` rỗng thì dùng chỗ đang đọc.
     Cite { text: String, label: Option<String> },
@@ -182,19 +181,16 @@ impl MarkUi {
         self.show(at, &row, true);
     }
 
-    /// Từ điển, Wikipedia, dịch, đọc to.
+    /// Từ điển, Wikipedia, dịch.
     fn more_menu(&self) -> gtk::MenuButton {
         let items = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let menu = gtk::Popover::builder().child(&items).build();
         type Make = fn(String) -> MarkAction;
-        let mut choices: Vec<(&str, Make)> = vec![
+        let choices: [(&str, Make); 3] = [
             ("Tra từ điển", |t| MarkAction::Lookup(Lookup::Dictionary, t)),
             ("Tìm trên Wikipedia", |t| MarkAction::Lookup(Lookup::Wikipedia, t)),
             ("Dịch sang tiếng Việt", |t| MarkAction::Lookup(Lookup::Translate, t)),
         ];
-        if Speaker::available() {
-            choices.push(("Đọc to đoạn này", MarkAction::Speak));
-        }
         for (label, make) in choices {
             let button = gtk::Button::with_label(label);
             button.add_css_class("flat");
@@ -210,7 +206,7 @@ impl MarkUi {
         }
         gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
-            .tooltip_text("Tra cứu, đọc to")
+            .tooltip_text("Tra cứu")
             .popover(&menu)
             .has_frame(false)
             .build()

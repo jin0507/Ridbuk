@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::reading::{Reading, Step};
-use crate::external::{CATALOGS, Speaker, lookup_url};
+use crate::external::{CATALOGS, lookup_url};
 use crate::nav::{History, bars_visible};
 use crate::notes::{Anchor, Notes, book_id, citation, export_json, parse_export, to_markdown};
 
@@ -49,10 +48,7 @@ struct Inner {
     toolbar: adw::ToolbarView,
     header: adw::HeaderBar,
     search_button: gtk::Button,
-    speak_button: gtk::ToggleButton,
     catalog_button: gtk::MenuButton,
-    speaker: Speaker,
-    reading: RefCell<Reading<Location>>,
     info_button: gtk::Button,
     return_button: gtk::Button,
     detail: gtk::Label,
@@ -130,11 +126,6 @@ impl ReaderWindow {
         info_button.set_visible(false);
         header.pack_end(&info_button);
 
-        let speak_button = gtk::ToggleButton::new();
-        speak_button.set_icon_name("audio-volume-high-symbolic");
-        speak_button.set_tooltip_text(Some("Đọc to từ trang này"));
-        speak_button.set_visible(false);
-        header.pack_end(&speak_button);
         let catalogs = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let catalog_menu = gtk::Popover::builder().child(&catalogs).build();
         let catalog_button = gtk::MenuButton::builder()
@@ -288,10 +279,7 @@ impl ReaderWindow {
             toolbar,
             header,
             search_button,
-            speak_button,
             catalog_button,
-            speaker: Speaker::default(),
-            reading: RefCell::default(),
             info_button,
             return_button,
             detail,
@@ -384,15 +372,6 @@ impl ReaderWindow {
         inner.search_button.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
                 inner.start_search();
-            }
-        });
-        let weak = Rc::downgrade(inner);
-        inner.speak_button.connect_toggled(move |button| {
-            let Some(inner) = weak.upgrade() else { return };
-            if button.is_active() {
-                inner.speak_page();
-            } else {
-                inner.stop_speaking();
             }
         });
         let weak = Rc::downgrade(inner);
@@ -573,7 +552,6 @@ impl ReaderWindow {
         // Cửa sổ giữ `Inner` sống cho tới khi đóng.
         let keep = self.clone();
         inner.window.connect_close_request(move |_| {
-            keep.inner.stop_speaking();
             keep.inner.save_library();
             keep.inner.flush_notes();
             let owed = keep.inner.note_keeper.borrow_mut().retry(&keep.inner.store);
@@ -645,7 +623,6 @@ impl ReaderWindow {
             Format::Pdf => Rc::new(PdfReader::new()),
             Format::Epub => Rc::new(EpubReader::new()),
         };
-        inner.stop_speaking();
         inner.marks_ui.close();
         inner.flush_notes();
         inner.save_library();
@@ -677,7 +654,6 @@ impl ReaderWindow {
         inner.return_button.set_visible(false);
         inner.search_button.set_visible(true);
         inner.info_button.set_visible(true);
-        inner.speak_button.set_visible(Speaker::available());
         inner.catalog_button.set_visible(false);
         inner.detail.set_label("");
         inner.progress.clear_marks();
@@ -761,9 +737,7 @@ impl ReaderWindow {
             ReaderEvent::Relocated { location, fraction, chapter, detail } => {
                 inner.detail.set_label(&detail);
                 inner.relocated(book, location, fraction, chapter);
-                inner.page_turned();
             }
-            ReaderEvent::PageText(text) => inner.page_ready(&text),
             ReaderEvent::PasswordNeeded => self.ask_password(book, format),
             ReaderEvent::Selected { anchor, text, at } => {
                 let can_mark = {
@@ -817,7 +791,6 @@ impl Inner {
 
     /// Đóng sách đang đọc và hiện lưới thư viện.
     fn show_library(&self) {
-        self.stop_speaking();
         self.catalog_button.set_visible(true);
         self.marks_ui.close();
         self.flush_notes();
@@ -837,7 +810,6 @@ impl Inner {
             self.bottom.upcast_ref(),
             self.search_button.upcast_ref(),
             self.info_button.upcast_ref(),
-            self.speak_button.upcast_ref(),
             self.return_button.upcast_ref(),
         ] {
             widget.set_visible(false);
@@ -961,104 +933,6 @@ impl Inner {
         if let Some(reader) = self.reader() {
             reader.print();
         }
-    }
-
-    /// Đọc to từ trang đang xem, hết trang thì lật và đọc tiếp.
-    fn speak_page(self: &Rc<Self>) {
-        if self.reader().is_none() {
-            return;
-        }
-        let step = self.reading.borrow_mut().start(self.here());
-        self.read_step(step, "");
-    }
-
-    fn here(&self) -> Option<Location> {
-        self.current.borrow().as_ref().and_then(|c| c.at.as_ref().map(|a| a.0.clone()))
-    }
-
-    fn page_ready(self: &Rc<Self>, text: &str) {
-        let step = self.reading.borrow_mut().text(text, self.here());
-        self.read_step(step, text);
-    }
-
-    fn page_turned(self: &Rc<Self>) {
-        let step = self.reading.borrow_mut().moved(self.here());
-        self.read_step(step, "");
-    }
-
-    fn read_step(self: &Rc<Self>, step: Step<Location>, text: &str) {
-        match step {
-            Step::Nothing => {}
-            Step::Ask => {
-                self.speaker.stop();
-                let weak = Rc::downgrade(self);
-                // Trang PDF báo vị trí ngay giữa lúc lật: đợi lật xong rồi mới xin chữ.
-                glib::idle_add_local_once(move || {
-                    if let Some(reader) = weak.upgrade().and_then(|i| i.reader()) {
-                        reader.page_text();
-                    }
-                });
-                self.watch_reading(Duration::from_secs(2));
-            }
-            Step::Say => {
-                let weak = Rc::downgrade(self);
-                let said = self.speaker.say(text, move |ok| {
-                    let Some(inner) = weak.upgrade() else { return };
-                    if ok {
-                        let step = inner.reading.borrow_mut().finished();
-                        inner.read_step(step, "");
-                    } else {
-                        inner.stop_speaking();
-                        inner.alert("Không đọc được", "speech-dispatcher báo lỗi.");
-                    }
-                });
-                if let Err(e) = said {
-                    self.stop_speaking();
-                    self.alert("Không đọc được", &e.to_string());
-                }
-            }
-            Step::Turn { blank } => {
-                // Vừa lật xong foliate còn khóa một lúc: trang trắng thì đợi rồi mới lật tiếp.
-                let delay = Duration::from_millis(if blank { 300 } else { 0 });
-                let weak = Rc::downgrade(self);
-                let ticket = self.reading.borrow().ticket();
-                glib::timeout_add_local_once(delay, move || {
-                    if let Some(inner) = weak.upgrade()
-                        && inner.reading.borrow().ticket() == ticket
-                        && let Some(reader) = inner.reader()
-                    {
-                        reader.advance();
-                    }
-                });
-                // Hết sách thì không có trang mới nào hiện: tự tắt.
-                self.watch_reading(Duration::from_secs(8));
-            }
-            Step::Stop => self.stop_speaking(),
-            Step::NoText(start) => {
-                self.stop_speaking();
-                if let (Some(reader), Some(start)) = (self.reader(), start) {
-                    reader.go_to(&start);
-                }
-                self.alert("Không có chữ để đọc", "Các trang này chỉ có hình, ví dụ sách scan.");
-            }
-        }
-    }
-
-    fn watch_reading(self: &Rc<Self>, after: Duration) {
-        let weak = Rc::downgrade(self);
-        let ticket = self.reading.borrow().ticket();
-        glib::timeout_add_local_once(after, move || {
-            if let Some(inner) = weak.upgrade() {
-                let step = inner.reading.borrow_mut().overdue(ticket);
-                inner.read_step(step, "");
-            }
-        });
-    }
-
-    fn stop_speaking(&self) {
-        self.reading.borrow_mut().stop();
-        self.speaker.stop();
-        self.speak_button.set_active(false);
     }
 
     fn transfer(self: &Rc<Self>, what: Transfer) {
@@ -1286,12 +1160,6 @@ impl Inner {
                 }
             }
             MarkAction::Lookup(kind, text) => open_in_browser(&self.window, &lookup_url(kind, &text)),
-            MarkAction::Speak(text) => {
-                self.stop_speaking();
-                if let Err(e) = self.speaker.say(&text, |_| {}) {
-                    self.alert("Không đọc được", &e.to_string());
-                }
-            }
             MarkAction::Copy(text) => self.window.clipboard().set_text(&text),
             MarkAction::Cite { text, label } => {
                 let Some((title, author, here)) = self.book_source() else { return };

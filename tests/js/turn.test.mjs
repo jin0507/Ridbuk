@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canTurn, edgeTurn, readingDistance } from '../../assets/reader/turn.js'
+import { canTurn, edgeTurn } from '../../assets/reader/turn.js'
 
 const sections = [{ linear: 'no' }, {}, {}, { linear: 'no' }]
 const at = (index, start, viewSize = 1000, scrolled = true) =>
@@ -26,9 +26,4 @@ test('wheel moves to the next section only at the edge of this one', () => {
     assert.equal(edgeTurn(at(1, 300), 1), false)
     assert.equal(edgeTurn(at(2, 0), -1), true)
     assert.equal(edgeTurn(at(2, 800), 1), false)
-})
-
-test('reading aloud in scrolled mode advances only by what was read', () => {
-    assert.equal(readingDistance(true, 700, 48), 604)
-    assert.equal(readingDistance(false, 700, 48), undefined)
 })

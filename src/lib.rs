@@ -6,4 +6,3 @@ pub mod theme;
 pub mod ui;
 pub mod external;
 pub mod printing;
-pub mod reading;

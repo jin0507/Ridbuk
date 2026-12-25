@@ -290,16 +290,6 @@ impl PdfDoc {
         hits
     }
 
-    /// Chữ của một trang, mỗi dòng in nối liền nhau để đọc cho liền câu.
-    pub fn text(&self, page: u32) -> String {
-        i32::try_from(page)
-            .ok()
-            .and_then(|p| self.doc.page(p))
-            .and_then(|p| p.text())
-            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
-            .unwrap_or_default()
-    }
-
     /// Vẽ một trang lên tờ giấy `width` x `height`, giữ tỉ lệ và căn giữa.
     /// Trả `false` nếu không có trang đó hoặc vẽ lỗi.
     pub fn print_page(&self, page: u32, cx: &cairo::Context, width: f64, height: f64) -> bool {

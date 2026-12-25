@@ -70,9 +70,6 @@ enum Message {
         rect: RectMessage,
     },
     Cleared,
-    Text {
-        text: String,
-    },
     #[serde(rename = "printText")]
     PrintText {
         text: String,
@@ -178,7 +175,6 @@ pub fn parse_message(json: &str) -> Option<ReaderEvent> {
             at: rect.rounded(),
         },
         Message::Selected { .. } | Message::Cleared => ReaderEvent::SelectionCleared,
-        Message::Text { text } => ReaderEvent::PageText(text),
         // Được xử lý ngay trong trình đọc.
         Message::PrintText { .. } => return None,
         Message::Highlight { id, rect } => ReaderEvent::HighlightClicked { id, at: rect.rounded() },
@@ -389,10 +385,6 @@ impl Reader for EpubReader {
         self.inner.call("next", &json!(null));
     }
 
-    fn advance(&self) {
-        self.inner.call("advance", &json!(null));
-    }
-
     fn prev(&self) {
         self.inner.call("prev", &json!(null));
     }
@@ -431,10 +423,6 @@ impl Reader for EpubReader {
         self.inner.call("printChapter", &json!(null));
     }
 
-    fn page_text(&self) {
-        self.inner.call("pageText", &json!(null));
-    }
-
     fn apply(&self, a: &Appearance) {
         self.inner.appearance.replace(a.clone());
         self.inner.call("apply", &options(a));
@@ -470,14 +458,6 @@ mod tests {
                 detail: String::new(),
             })
         );
-    }
-
-    #[test]
-    fn page_text_for_reading_aloud() {
-        let Some(ReaderEvent::PageText(text)) = parse_message(r#"{"type":"text","text":"một\nhai"}"#) else {
-            panic!("thiếu chữ")
-        };
-        assert_eq!(text, "một\nhai");
     }
 
     #[test]

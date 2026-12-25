@@ -53,8 +53,6 @@ enum Request {
         /// Đã thả chuột.
         done: bool,
     },
-    /// Chữ của một trang, để đọc thành tiếng.
-    Text { session: u64, page: u32 },
     /// Tìm một đợt trang, bắt đầu từ `from`.
     Search {
         id: u64,
@@ -82,11 +80,6 @@ enum Response {
         generation: u64,
         page: u32,
         result: Result<PageImage, OpenError>,
-    },
-    Text {
-        session: u64,
-        page: u32,
-        text: String,
     },
     Selection {
         drag: u64,
@@ -155,10 +148,6 @@ fn worker(
                 }
                 let Some(doc) = &doc else { continue };
                 Response::Selection { drag, page, found: doc.select(page, from, to), done }
-            }
-            Request::Text { session, page } => {
-                let Some(doc) = &doc else { continue };
-                Response::Text { session, page, text: doc.text(page) }
             }
             Request::Search { id, query, from, found } => {
                 if id != search_now.load(Ordering::Relaxed) {
@@ -606,11 +595,6 @@ impl Inner {
                     Err(_) => {}
                 }
             }
-            Response::Text { session, page, text } => {
-                if session == self.session.get() && page == self.page.get() {
-                    self.emit(ReaderEvent::PageText(text));
-                }
-            }
             Response::Search { id, query, hits, next } => {
                 if id != self.search.load(Ordering::Relaxed) {
                     return;
@@ -715,11 +699,6 @@ impl Reader for PdfReader {
         inner.show_page(*page);
         inner.selection.replace(rects.clone());
         inner.show_current();
-    }
-
-    fn page_text(&self) {
-        let inner = &self.inner;
-        let _ = inner.requests.send(Request::Text { session: inner.session.get(), page: inner.page.get() });
     }
 
     fn print(&self) {

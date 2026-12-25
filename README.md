@@ -1,6 +1,6 @@
 # Readbok
 
-App đọc EPUB và PDF trên Linux, chỉnh được màu giấy vàng và kiểu chữ.
+App đọc EPUB, PDF, MOBI/AZW3, FB2 và CBZ trên Linux, chỉnh được màu giấy vàng và kiểu chữ.
 
 ## Cài đặt
 

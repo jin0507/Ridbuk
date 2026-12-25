@@ -7,7 +7,7 @@ pub mod pdf_marks;
 mod wheel;
 
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -143,29 +143,82 @@ pub trait Reader {
 
 /// Nhận dạng file theo nội dung và chặn sớm những file không mở được.
 pub fn inspect(path: &Path) -> Result<Format, OpenError> {
+    Ok(match kind(path)? {
+        "pdf" => Format::Pdf,
+        _ => Format::Epub,
+    })
+}
+
+/// Đuôi file đúng với nội dung, để trang sách chọn bộ đọc; `None` nếu không mở được.
+pub fn web_extension(path: &Path) -> Option<&'static str> {
+    kind(path).ok()
+}
+
+fn kind(path: &Path) -> Result<&'static str, OpenError> {
     let damaged = |e: &dyn std::fmt::Display| OpenError::Damaged(e.to_string());
     let mut file = File::open(path).map_err(|e| match e.kind() {
         ErrorKind::NotFound => OpenError::NotFound,
         _ => damaged(&e),
     })?;
     let mut head = Vec::new();
-    (&mut file).take(5).read_to_end(&mut head).map_err(|e| damaged(&e))?;
-    if head == b"%PDF-" {
-        return Ok(Format::Pdf);
+    (&mut file).take(4096).read_to_end(&mut head).map_err(|e| damaged(&e))?;
+    if head.starts_with(b"%PDF-") {
+        return Ok("pdf");
+    }
+    if head.get(60..68) == Some(b"BOOKMOBI") {
+        return if mobi_locked(&mut file, &head).map_err(|e| damaged(&e))? {
+            Err(OpenError::Drm)
+        } else {
+            Ok("mobi")
+        };
     }
     if !head.starts_with(b"PK") {
-        return Err(OpenError::Unsupported);
+        return if head.windows(12).any(|w| w == b"<FictionBook") {
+            Ok("fb2")
+        } else {
+            Err(OpenError::Unsupported)
+        };
     }
+    file.rewind().map_err(|e| damaged(&e))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| damaged(&e))?;
     let is_epub = entry(&mut zip, "mimetype").is_some_and(|m| m.trim() == "application/epub+zip")
         || zip.index_for_name("META-INF/container.xml").is_some();
     if !is_epub {
-        return Err(OpenError::Unsupported);
+        return zipped_book(&zip).ok_or(OpenError::Unsupported);
     }
     match entry(&mut zip, "META-INF/encryption.xml") {
         Some(xml) if has_drm(&xml) => Err(OpenError::Drm),
-        _ => Ok(Format::Epub),
+        _ => Ok("epub"),
     }
+}
+
+/// Trường "mã hóa" trong bản ghi đầu của MOBI khác 0 là có DRM.
+fn mobi_locked(file: &mut File, head: &[u8]) -> std::io::Result<bool> {
+    let Some(first) = head.get(78..82).and_then(|b| b.try_into().ok()) else {
+        return Ok(false);
+    };
+    file.seek(SeekFrom::Start(u64::from(u32::from_be_bytes(first)) + 12))?;
+    let mut flag = [0; 2];
+    file.read_exact(&mut flag)?;
+    Ok(flag != [0, 0])
+}
+
+/// FB2 nén, hoặc truyện tranh (chỉ có ảnh, thêm file mô tả).
+fn zipped_book(zip: &zip::ZipArchive<File>) -> Option<&'static str> {
+    let names: Vec<String> = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|n| !n.ends_with('/'))
+        .map(|n| n.to_lowercase())
+        .collect();
+    if names.iter().any(|n| n.ends_with(".fb2")) {
+        return Some("fbz");
+    }
+    let image = |n: &String| {
+        [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"].iter().any(|e| n.ends_with(e))
+    };
+    let extra = |n: &String| n.ends_with(".xml") || n.ends_with("thumbs.db") || n.ends_with(".ds_store");
+    (names.iter().any(image) && names.iter().all(|n| image(n) || extra(n))).then_some("cbz")
 }
 
 /// Đọc một mục trong zip, giới hạn 1 MiB để file độc hại không ngốn bộ nhớ.
@@ -223,6 +276,44 @@ mod tests {
             e.push(("META-INF/encryption.xml", &xml));
         }
         zip_bytes(&e)
+    }
+
+    /// Một file PalmDB tối thiểu: chỉ đủ phần đầu để nhận dạng.
+    fn mobi(encryption: u16) -> Vec<u8> {
+        let mut b = vec![0u8; 78 + 8 + 16];
+        b[60..68].copy_from_slice(b"BOOKMOBI");
+        b[76..78].copy_from_slice(&1u16.to_be_bytes());
+        b[78..82].copy_from_slice(&86u32.to_be_bytes());
+        b[86 + 12..86 + 14].copy_from_slice(&encryption.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn mobi_is_recognised_and_drm_is_refused() {
+        let (_a, p) = file("a.azw3", &mobi(0));
+        assert_eq!(inspect(&p), Ok(Format::Epub));
+        assert_eq!(web_extension(&p), Some("mobi"));
+        let (_b, locked) = file("b.mobi", &mobi(2));
+        assert_eq!(inspect(&locked), Err(OpenError::Drm));
+    }
+
+    #[test]
+    fn fiction_books_and_comics_are_recognised() {
+        let xml = br#"<?xml version="1.0"?><FictionBook xmlns="x"></FictionBook>"#;
+        let (_a, plain) = file("a.fb2", xml);
+        assert_eq!(web_extension(&plain), Some("fb2"));
+        let (_b, zipped) = file("b.zip", &zip_bytes(&[("truyen.FB2", "<FictionBook/>")]));
+        assert_eq!(web_extension(&zipped), Some("fbz"));
+        let (_c, comic) = file("c.cbz", &zip_bytes(&[("01.jpg", "x"), ("02.PNG", "x"), ("ComicInfo.xml", "x")]));
+        assert_eq!(web_extension(&comic), Some("cbz"));
+        let (_d, epub_book) = file("d.epub", &epub(None));
+        assert_eq!(web_extension(&epub_book), Some("epub"));
+        for p in [plain, zipped, comic] {
+            assert_eq!(inspect(&p), Ok(Format::Epub));
+        }
+        // Một zip có ảnh lẫn file khác không phải truyện tranh.
+        let (_e, mixed) = file("e.cbz", &zip_bytes(&[("01.jpg", "x"), ("a.txt", "x")]));
+        assert_eq!(inspect(&mixed), Err(OpenError::Unsupported));
     }
 
     #[test]

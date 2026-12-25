@@ -568,9 +568,10 @@ impl ReaderWindow {
 
     fn choose_file(&self) {
         let filter = gtk::FileFilter::new();
-        filter.set_name(Some("EPUB, PDF"));
-        filter.add_suffix("epub");
-        filter.add_suffix("pdf");
+        filter.set_name(Some("Sách (EPUB, PDF, MOBI, FB2, CBZ)"));
+        for suffix in ["epub", "pdf", "mobi", "azw", "azw3", "fb2", "fbz", "fb2.zip", "cbz"] {
+            filter.add_suffix(suffix);
+        }
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
         let dialog = gtk::FileDialog::builder()

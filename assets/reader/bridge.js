@@ -224,7 +224,8 @@ const open = async args => {
     marks = new Map((args.highlights ?? []).map(item => [item.cfi, item]))
     const response = await fetch('readbok://app/book')
     if (!response.ok) throw new Error('không đọc được file')
-    const file = new File([await response.blob()], 'book.epub', { type: 'application/epub+zip' })
+    // Đuôi tên file cho foliate-js biết đây là loại sách nào.
+    const file = new File([await response.blob()], args.fileName)
 
     view = document.createElement('foliate-view')
     view.addEventListener('relocate', ({ detail }) => send({
@@ -259,7 +260,8 @@ const open = async args => {
     const cover = await Promise.resolve(view.book.getCover?.()).catch(() => null)
     send({
         type: 'ready',
-        title: text(metadata?.title),
+        // Truyện tranh lấy tên file làm tên sách: ở đây đó chỉ là tên tạm.
+        title: args.fileName.endsWith('.cbz') ? null : text(metadata?.title),
         author: text(metadata?.author),
         cover: cover ? await base64(cover) : null,
         toc: toc(view.book.toc),

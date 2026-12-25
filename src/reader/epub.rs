@@ -15,6 +15,7 @@ use webkit6::prelude::*;
 use crate::nav::position_label;
 use crate::notes::{Anchor, Highlight, Mark};
 use crate::printing::print_text;
+use crate::reader::web_extension;
 use crate::reader::{Hit, ScreenRect, Location, OpenError, Reader, ReaderEvent, TocEntry};
 use crate::theme::{Appearance, epub_css, palette};
 
@@ -339,6 +340,9 @@ impl Inner {
             let mut args = options(&self.appearance.borrow());
             args["lastLocation"] = json!(*self.start.borrow());
             args["highlights"] = self.marks.borrow().clone();
+            let book = self.book.borrow();
+            let ext = book.as_deref().and_then(web_extension).unwrap_or("epub");
+            args["fileName"] = json!(format!("book.{ext}"));
             self.call("open", &args);
         } else if let Ok(Message::PrintText { text }) = serde_json::from_str(json) {
             let window = self.view.root().and_downcast::<gtk::Window>();

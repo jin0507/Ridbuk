@@ -2,6 +2,8 @@
 # Build bản release và cài cho riêng người dùng hiện tại. Không đổi app mặc định.
 set -eu
 cd "$(dirname "$0")"
+# rustup cài cargo vào ~/.cargo/bin; shell chưa nạp ~/.cargo/env thì không thấy.
+command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"
 cargo build --release
 bin="$HOME/.local/bin"
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"

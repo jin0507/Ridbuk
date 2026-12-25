@@ -24,7 +24,7 @@ sudo apt install libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libpoppler-g
 - Thư viện có ô tìm theo tên sách, tác giả (gõ không dấu cũng ra).
 - Ghi chú: nút ⋮ ở tab Ghi chú để xuất Markdown/JSON hoặc nhập lại. "Trích dẫn" chép kèm nguồn.
 - Ctrl +/-/0 phóng to, thu nhỏ, về mặc định. "Aa" → Trang có "Đảo màu ảnh ở nền tối" (EPUB).
-- In: Ctrl+P hoặc ⓘ → In… (PDF in cả sách; EPUB in chữ của chương đang đọc).
+- In: Ctrl+P hoặc ⓘ → In… (PDF in cả sách; EPUB in chữ của chương đang đọc, ⓘ có thêm "In cả cuốn…").
 - Bôi đen chữ → ⋮: tra từ điển, Wikipedia, dịch sang tiếng Việt. Từ điển và Wikipedia mở trong trình duyệt của bạn.
 - Dịch ngay trong app bằng [MyMemory](https://mymemory.translated.net): không cần khóa, khoảng 5000 ký tự mỗi ngày, mỗi lần tối đa 2000. Đoạn bôi đen được gửi tới máy chủ của họ khi bạn bấm "Dịch", nên đừng dịch nội dung riêng tư. Có nút mở Google Dịch nếu muốn.
 - "Tải sách" ở màn hình thư viện mở Project Gutenberg, Standard Ebooks, Wikisource trong trình duyệt.

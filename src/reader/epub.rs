@@ -419,8 +419,9 @@ impl Reader for EpubReader {
         }
     }
 
-    fn print(&self) {
-        self.inner.call("printChapter", &json!(null));
+    fn print(&self, whole: bool) {
+        let what = if whole { "printBook" } else { "printChapter" };
+        self.inner.call(what, &json!(null));
     }
 
     fn apply(&self, a: &Appearance) {

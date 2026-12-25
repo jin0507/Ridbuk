@@ -47,6 +47,9 @@ export const plainText = pieces => {
         .join('\n\n')
 }
 
+// Cả cuốn: mỗi chương cách nhau hai dòng trống.
+export const joinChapters = chapters => chapters.filter(Boolean).join('\n\n\n')
+
 export const findMatches = (text, query) => {
     const needle = fold(query).out
     if (!needle.trim()) return []

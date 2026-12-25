@@ -1,7 +1,7 @@
 // Cầu nối giữa app Rust và foliate-js.
 import './vendor/foliate-js/view.js'
 import { Overlayer } from './vendor/foliate-js/overlayer.js'
-import { findMatches, joinPieces, plainText } from './search-text.js'
+import { findMatches, joinChapters, joinPieces, plainText } from './search-text.js'
 import { canTurn, edgeTurn } from './turn.js'
 
 const send = message => webkit.messageHandlers.readbok.postMessage(JSON.stringify(message))
@@ -152,10 +152,27 @@ const readable = (doc, root = doc.body) => {
     return plainText(pieces)
 }
 
+// Sách toàn hình (truyện tranh) không có chữ: không mở hộp in trống.
+const sendPrint = text => { if (text) send({ type: 'printText', text }) }
+
 const printChapter = () => {
     const doc = view?.renderer?.getContents()[0]?.doc
-    if (!doc?.body) return
-    send({ type: 'printText', text: readable(doc) })
+    if (doc?.body) sendPrint(readable(doc))
+}
+
+const printBook = async () => {
+    const chapters = []
+    for (const section of view?.book?.sections ?? []) {
+        if (section.linear === 'no' || !section.createDocument) continue
+        // Một chương hỏng thì bỏ qua chương đó.
+        try {
+            const doc = await section.createDocument()
+            if (doc.body) chapters.push(readable(doc))
+        } catch (error) {
+            console.error(error)
+        }
+    }
+    sendPrint(joinChapters(chapters))
 }
 
 const applyOptions = () => {
@@ -274,6 +291,7 @@ globalThis.readbok = {
     goToFraction: fraction => { view?.goToFraction(fraction) },
     setHighlights,
     printChapter,
+    printBook: () => { printBook().catch(console.error) },
     search: query => { search(query).catch(console.error) },
     showMatch: cfi => { view?.select(cfi) },
     clearSelection: () => {

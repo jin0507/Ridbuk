@@ -130,8 +130,8 @@ pub trait Reader {
     fn go_to(&self, to: &Location);
     fn go_to_fraction(&self, fraction: f64);
     fn apply(&self, a: &Appearance);
-    /// In sách: PDF in cả file, EPUB in chương đang đọc.
-    fn print(&self);
+    /// In sách: PDF luôn in cả file; EPUB in chương đang đọc, hoặc cả cuốn nếu `whole`.
+    fn print(&self, whole: bool);
     /// Thay toàn bộ những đoạn đang được vẽ.
     fn set_highlights(&self, items: &[Highlight]);
     fn clear_selection(&self);

@@ -742,7 +742,7 @@ impl Reader for PdfReader {
         inner.show_current();
     }
 
-    fn print(&self) {
+    fn print(&self, _whole: bool) {
         let parent = self.inner.root.root().and_downcast::<gtk::Window>();
         let Some((path, password)) = self.inner.file.borrow().clone() else { return };
         // Bản riêng cho việc in: `PdfDoc` của luồng dựng trang không dùng chung được.

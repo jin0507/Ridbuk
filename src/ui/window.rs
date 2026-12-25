@@ -497,7 +497,7 @@ impl ReaderWindow {
                     return glib::Propagation::Stop;
                 }
                 if key == gdk::Key::p && inner.reader().is_some() {
-                    inner.print();
+                    inner.print(false);
                     return glib::Propagation::Stop;
                 }
                 if key == gdk::Key::f && inner.reader().is_none() {
@@ -930,9 +930,9 @@ impl Inner {
         self.appearance_button.set_popover(Some(&panel));
     }
 
-    fn print(&self) {
+    fn print(&self, whole: bool) {
         if let Some(reader) = self.reader() {
-            reader.print();
+            reader.print(whole);
         }
     }
 
@@ -1043,10 +1043,17 @@ impl Inner {
         let pdf = self.current.borrow().as_ref().is_some_and(|c| c.format == Format::Pdf);
         dialog.add_response("print", if pdf { "In…" } else { "In chương này…" });
         let weak = self.this.borrow().clone();
-        dialog.connect_response(Some("print"), move |_, _| {
+        if !pdf {
+            dialog.add_response("print-all", "In cả cuốn…");
+        }
+        dialog.connect_response(None, move |_, response| {
+            if response != "print" && response != "print-all" {
+                return;
+            }
+            let whole = response == "print-all";
             let Some(inner) = weak.as_ref().and_then(std::rc::Weak::upgrade) else { return };
             // Đợi hộp này đóng rồi mới mở hộp in.
-            glib::idle_add_local_once(move || inner.print());
+            glib::idle_add_local_once(move || inner.print(whole));
         });
         dialog.present(Some(&self.window));
     }

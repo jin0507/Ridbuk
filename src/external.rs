@@ -9,8 +9,7 @@ pub enum Lookup {
     Translate,
 }
 
-/// Trang để mở trong trình duyệt. App không tự nối mạng: chỉ khi người đọc bấm,
-/// đoạn chữ mới đi ra ngoài, qua trình duyệt của họ.
+/// Trang để mở trong trình duyệt của người đọc, chỉ khi họ bấm.
 pub fn lookup_url(kind: Lookup, text: &str) -> String {
     let text: String = text.trim().chars().take(1000).collect();
     let text = glib::Uri::escape_string(&text, None, false);

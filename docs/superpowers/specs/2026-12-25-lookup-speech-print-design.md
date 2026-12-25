@@ -2,13 +2,16 @@
 
 ## Mục đích
 
-Làm nốt những việc Foliate có mà Readbok còn thiếu, giữ app nhẹ và không tự ra mạng.
+Làm nốt những việc Foliate có mà Readbok còn thiếu, giữ app nhẹ và chỉ ra mạng khi người đọc bấm.
 
 ## Cách làm đã chọn
 
-- Tra từ điển, Wikipedia, dịch: mở trang tra cứu trong trình duyệt của người đọc. Chỉ
-  khi bấm thì đoạn đang chọn (tối đa 1000 ký tự) mới được gửi đi. App vẫn chặn mạng,
-  không cần khóa API. Cách khác (gọi API trong app) cần mạng và khóa, nên không chọn.
+- Tra từ điển, Wikipedia: mở trang tra cứu trong trình duyệt của người đọc.
+- Dịch: ngay trong app, gọi MyMemory (người dùng chọn: miễn phí, không cần khóa; Azure
+  dịch tốt hơn nhưng đăng ký cần thẻ). Chỉ khi bấm "Dịch" đoạn đang chọn mới được gửi đi,
+  tối đa 2000 ký tự, cắt theo câu thành phần 500 byte. Tiếng nguồn theo sách, không rõ
+  thì tiếng Anh, đổi được trong bảng. Không gửi email. Lỗi hay hết lượt thì báo trong
+  bảng, có nút mở Google Dịch. Trang sách trong WebKit vẫn bị chặn mạng.
 - Kho sách: nút "Tải sách" ở màn hình thư viện mở Project Gutenberg, Standard Ebooks,
   Wikisource tiếng Việt trong trình duyệt. App không tải file.
 - In EPUB: chỉ in chữ của chương đang đọc (hộp in của GTK). In PDF giữ như cũ.

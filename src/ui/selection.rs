@@ -17,6 +17,8 @@ pub enum MarkAction {
     Create,
     /// Mở trang tra cứu trong trình duyệt.
     Lookup(Lookup, String),
+    /// Dịch ngay trong app.
+    Translate(String),
     Copy(String),
     /// Chép kèm nguồn; `label` rỗng thì dùng chỗ đang đọc.
     Cite { text: String, label: Option<String> },
@@ -146,6 +148,15 @@ impl MarkUi {
         popover.popup();
     }
 
+    /// Bảng dịch đoạn `text`, hiện cạnh chỗ đã bôi đen.
+    pub fn translation(&self, at: ScreenRect, text: &str, from: usize) {
+        let (on, quoted) = (self.on.clone(), text.to_string());
+        let panel = crate::ui::translation::panel(text, from, move || {
+            on(MarkAction::Lookup(Lookup::Translate, quoted.clone()));
+        });
+        self.show(at, &panel, false);
+    }
+
     /// Bảng nhỏ sau khi bôi đen: chép, hoặc đánh dấu.
     pub fn selection(&self, at: ScreenRect, text: &str, can_mark: bool) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -189,7 +200,7 @@ impl MarkUi {
         let choices: [(&str, Make); 3] = [
             ("Tra từ điển", |t| MarkAction::Lookup(Lookup::Dictionary, t)),
             ("Tìm trên Wikipedia", |t| MarkAction::Lookup(Lookup::Wikipedia, t)),
-            ("Dịch sang tiếng Việt", |t| MarkAction::Lookup(Lookup::Translate, t)),
+            ("Dịch sang tiếng Việt", MarkAction::Translate),
         ];
         for (label, make) in choices {
             let button = gtk::Button::with_label(label);

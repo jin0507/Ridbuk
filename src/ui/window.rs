@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::external::{CATALOGS, lookup_url};
+use crate::translate::source_language;
 use crate::nav::{History, bars_visible};
 use crate::notes::{Anchor, Notes, book_id, citation, export_json, parse_export, to_markdown};
 
@@ -1160,6 +1161,16 @@ impl Inner {
                 }
             }
             MarkAction::Lookup(kind, text) => open_in_browser(&self.window, &lookup_url(kind, &text)),
+            MarkAction::Translate(text) => {
+                let found = self.current.borrow().as_ref().and_then(|c| {
+                    let (.., at) = c.selected.as_ref()?;
+                    let language = c.info.iter().find(|(name, _)| name == "Ngôn ngữ");
+                    Some((*at, source_language(language.map(|(_, value)| value.as_str()))))
+                });
+                if let Some((at, from)) = found {
+                    self.marks_ui.translation(at, &text, from);
+                }
+            }
             MarkAction::Copy(text) => self.window.clipboard().set_text(&text),
             MarkAction::Cite { text, label } => {
                 let Some((title, author, here)) = self.book_source() else { return };

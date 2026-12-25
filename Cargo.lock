@@ -826,6 +826,7 @@ dependencies = [
  "poppler-rs",
  "serde",
  "serde_json",
+ "soup3",
  "tempfile",
  "webkit6",
  "zip",

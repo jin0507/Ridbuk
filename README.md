@@ -1,14 +1,18 @@
-# Ridbuk
+# <img src="data/icons/io.github.ridbuk.Ridbuk.svg" width="128" alt=""> Ridbuk
 
 App đọc EPUB, PDF, MOBI/AZW3, FB2 và CBZ trên Linux, chỉnh được màu giấy vàng và kiểu chữ.
 
-## Ảnh minh họa
+<p align="center"><img src="docs/screenshots/hero.png" alt="Ridbuk đang mở sách trên giấy vàng, có mục lục bên trái"></p>
 
-| Thư viện | Đọc trên giấy vàng |
-|---|---|
-| ![Thư viện sách](docs/screenshots/library.png) | ![Trang đọc hai cột với đoạn đánh dấu](docs/screenshots/reading.png) |
-| **Chỉnh màu giấy** | **Ghi chú** |
-| ![Bảng "Aa" chỉnh màu](docs/screenshots/panel.png) | ![Thanh bên liệt kê ghi chú](docs/screenshots/notes.png) |
+## Screenshots
+
+![Chế độ tối](docs/screenshots/dark.png)
+
+![Thư viện sách](docs/screenshots/library.png)
+
+![Bảng "Aa" chỉnh màu giấy](docs/screenshots/panel.png)
+
+![Thanh bên liệt kê ghi chú](docs/screenshots/notes.png)
 
 ## Cài đặt
 

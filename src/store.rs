@@ -34,6 +34,9 @@ pub struct BookEntry {
     pub bookmarks: Vec<Bookmark>,
     pub cover: Option<String>,
     pub opened_at: u64,
+    /// Lần đổi chỗ đọc và đổi đánh dấu trang gần nhất, để đồng bộ biết bản nào mới.
+    pub moved_at: u64,
+    pub marked_at: u64,
 }
 
 impl BookEntry {
@@ -104,6 +107,8 @@ pub struct Settings {
     pub saved_themes: Vec<(String, Theme)>,
     /// Kiểu đánh dấu dùng lần trước.
     pub last_mark: Mark,
+    /// Thư mục dùng để đồng bộ giữa các máy; `None` là tắt.
+    pub sync_dir: Option<PathBuf>,
 }
 
 /// Giữ những ghi chú chưa ghi được xuống đĩa, để thử lại chứ không mất.
@@ -172,6 +177,7 @@ impl Store {
             appearance: lenient::<Appearance>(&raw["appearance"]).clamped(),
             saved_themes,
             last_mark: Mark::deserialize(&raw["last_mark"]).unwrap_or_default(),
+            sync_dir: raw["sync_dir"].as_str().map(PathBuf::from),
         }
     }
     pub fn save_settings(&self, s: &Settings) -> io::Result<()> {
@@ -333,7 +339,7 @@ fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     write_atomic(path, &serde_json::to_vec_pretty(value)?)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -351,6 +357,15 @@ mod tests {
         let dir = tempdir().unwrap();
         let s = Store::new(dir.path().join("config"), dir.path().join("data"));
         (dir, s)
+    }
+
+    #[test]
+    fn sync_folder_is_remembered() {
+        let d = tempdir().unwrap();
+        let s = Store::new(d.path().join("c"), d.path().join("d"));
+        let settings = Settings { sync_dir: Some("/mnt/Đám mây".into()), ..Settings::default() };
+        s.save_settings(&settings).unwrap();
+        assert_eq!(s.load_settings().sync_dir, settings.sync_dir);
     }
 
     #[test]

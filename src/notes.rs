@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
@@ -88,12 +89,33 @@ pub struct Highlight {
     /// Tên chương hoặc "Trang N".
     pub label: String,
     pub created_at: u64,
+    /// Lần sửa ghi chú hay kiểu đánh dấu gần nhất.
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl Highlight {
+    fn stamp(&self) -> u64 {
+        self.updated_at.max(self.created_at)
+    }
+}
+
+/// Dấu vết của một đoạn đã xóa, để đồng bộ không làm nó sống lại.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Removed {
+    pub anchor: Anchor,
+    pub at: u64,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Notes {
     pub items: Vec<Highlight>,
+    pub removed: Vec<Removed>,
 }
 
 impl Notes {
@@ -102,6 +124,7 @@ impl Notes {
         if let Some(old) = self.items.iter().find(|h| h.anchor == anchor) {
             return old.id;
         }
+        self.removed.retain(|r| r.anchor != anchor);
         let id = self.next_id();
         self.items.push(Highlight {
             id,
@@ -111,6 +134,7 @@ impl Notes {
             mark,
             label: label.to_string(),
             created_at: now,
+            updated_at: now,
         });
         id
     }
@@ -125,9 +149,14 @@ impl Notes {
         let mut changed = 0;
         for mut item in items {
             match self.items.iter_mut().find(|h| h.anchor == item.anchor) {
-                Some(old) if old.note.is_none() && item.note.is_some() => old.note = item.note,
+                Some(old) if old.note.is_none() && item.note.is_some() => {
+                    old.note = item.note;
+                    old.updated_at = now();
+                }
                 Some(_) => continue,
                 None => {
+                    self.removed.retain(|r| r.anchor != item.anchor);
+                    item.updated_at = now();
                     item.id = self.next_id();
                     self.items.push(item);
                 }
@@ -145,17 +174,48 @@ impl Notes {
     pub fn set_note(&mut self, id: u64, note: &str) {
         if let Some(h) = self.get_mut(id) {
             h.note = (!note.trim().is_empty()).then(|| note.to_string());
+            h.updated_at = now();
         }
     }
 
     pub fn set_mark(&mut self, id: u64, mark: Mark) {
         if let Some(h) = self.get_mut(id) {
             h.mark = mark;
+            h.updated_at = now();
         }
     }
 
     pub fn remove(&mut self, id: u64) {
-        self.items.retain(|h| h.id != id);
+        if let Some(i) = self.items.iter().position(|h| h.id == id) {
+            let gone = self.items.remove(i);
+            // Không sớm hơn lần sửa cuối, kẻo đồng hồ lệch làm việc xóa mất tác dụng.
+            let at = now().max(gone.stamp());
+            self.removed.push(Removed { anchor: gone.anchor, at });
+        }
+    }
+
+    /// Gộp bản của máy khác: cùng một đoạn thì lần sửa (hay xóa) mới hơn thắng.
+    pub fn sync(&mut self, other: &Notes) {
+        for gone in &other.removed {
+            match self.removed.iter_mut().find(|r| r.anchor == gone.anchor) {
+                Some(old) => old.at = old.at.max(gone.at),
+                None => self.removed.push(gone.clone()),
+            }
+        }
+        for item in &other.items {
+            match self.items.iter_mut().find(|h| h.anchor == item.anchor) {
+                Some(old) if item.stamp() > old.stamp() => *old = Highlight { id: old.id, ..item.clone() },
+                Some(_) => {}
+                None => {
+                    let id = self.next_id();
+                    self.items.push(Highlight { id, ..item.clone() });
+                }
+            }
+        }
+        let removed = &mut self.removed;
+        self.items.retain(|h| !removed.iter().any(|r| r.anchor == h.anchor && r.at >= h.stamp()));
+        let items = &self.items;
+        removed.retain(|r| !items.iter().any(|h| h.anchor == r.anchor));
     }
 
     pub fn get(&self, id: u64) -> Option<&Highlight> {

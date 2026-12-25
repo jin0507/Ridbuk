@@ -92,6 +92,7 @@ mod tests {
             mark: Mark::default(),
             label: String::new(),
             created_at: 0,
+            updated_at: 0,
         }
     }
 

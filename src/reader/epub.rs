@@ -541,6 +541,7 @@ mod tests {
             mark: Mark::Squiggly,
             label: "C".into(),
             created_at: 0,
+            updated_at: 0,
         }];
         let json = payload(&items).to_string();
         assert!(json.contains(r#""style":"squiggly""#) && json.contains(r#""id":3"#));

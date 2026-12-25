@@ -539,6 +539,7 @@ mod tests {
             mark,
             label: String::new(),
             created_at: 0,
+            updated_at: 0,
         };
         let marks = [item(1, Mark::Highlight(Rgb(255, 255, 0)), 20.0), item(2, Mark::Underline, 80.0)];
         let before = std::fs::read(&p).unwrap();

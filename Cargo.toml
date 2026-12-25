@@ -13,7 +13,7 @@ libadwaita = { version = "0.9", features = ["v1_6"] }
 md-5 = "0.11.0"
 poppler-rs = "0.26"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 soup3 = "0.9"
 webkit6 = "0.6"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

@@ -3,6 +3,7 @@ pub mod notes;
 pub mod reader;
 pub mod store;
 pub mod theme;
+pub mod sync;
 pub mod translate;
 pub mod ui;
 pub mod external;

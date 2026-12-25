@@ -18,12 +18,17 @@ use libadwaita as adw;
 use crate::reader::epub::EpubReader;
 use crate::reader::pdf::PdfReader;
 use crate::reader::{Format, Location, OpenError, Reader, ReaderEvent, ScreenRect, inspect};
+use crate::sync::{Marked, Place, Shared, exchange};
 use crate::store::{Damaged, Library, NoteKeeper, Settings, Store};
 use crate::theme::{Appearance, palette};
 use crate::ui::appearance::{AppearancePanel, theme_css};
 use crate::ui::library::LibraryView;
 use crate::ui::selection::{MarkAction, MarkUi};
 use crate::ui::sidebar::{Sidebar, Transfer};
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
 
 struct Current {
     path: PathBuf,
@@ -42,6 +47,12 @@ struct Current {
     /// Sách này đánh dấu được (EPUB bố cục cố định thì không).
     can_mark: bool,
     format: Format,
+    /// Lúc đổi chỗ đọc của máy này, ghi lại trước khi mở sách.
+    seen_at: u64,
+    /// Trang sách đã báo vị trí lần đầu.
+    opened: bool,
+    /// Chỗ đọc của máy khác, đợi sách mở xong thì nhảy tới.
+    jump: Option<Location>,
 }
 
 struct Inner {
@@ -50,6 +61,9 @@ struct Inner {
     header: adw::HeaderBar,
     search_button: gtk::Button,
     catalog_button: gtk::MenuButton,
+    sync_button: gtk::MenuButton,
+    /// Đang hiện hộp "không đồng bộ được", đừng chồng thêm.
+    sync_alert: Cell<bool>,
     info_button: gtk::Button,
     return_button: gtk::Button,
     detail: gtk::Label,
@@ -135,6 +149,15 @@ impl ReaderWindow {
             .popover(&catalog_menu)
             .build();
         header.pack_start(&catalog_button);
+
+        let sync_choices = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let sync_menu = gtk::Popover::builder().child(&sync_choices).build();
+        let sync_button = gtk::MenuButton::builder()
+            .label("Đồng bộ")
+            .tooltip_text("Đồng bộ ghi chú và chỗ đang đọc qua một thư mục")
+            .popover(&sync_menu)
+            .build();
+        header.pack_start(&sync_button);
 
         // Các widget con gọi ngược về cửa sổ qua `Weak`, gán sau khi `Inner` được tạo.
         let back: Rc<OnceCell<std::rc::Weak<Inner>>> = Rc::default();
@@ -281,6 +304,8 @@ impl ReaderWindow {
             header,
             search_button,
             catalog_button,
+            sync_button,
+            sync_alert: Cell::new(false),
             info_button,
             return_button,
             detail,
@@ -327,6 +352,7 @@ impl ReaderWindow {
             catalogs.append(&button);
         }
         let _ = back.set(Rc::downgrade(&inner));
+        inner.build_sync_menu(&sync_choices);
         let this = ReaderWindow { inner };
         this.connect(&open_button, &prev, &next);
         this.inner.paint();
@@ -555,6 +581,7 @@ impl ReaderWindow {
         inner.window.connect_close_request(move |_| {
             keep.inner.save_library();
             keep.inner.flush_notes();
+            keep.inner.sync_current(None);
             let owed = keep.inner.note_keeper.borrow_mut().retry(&keep.inner.store);
             if let Err(e) = owed {
                 keep.inner.save_settings();
@@ -628,6 +655,7 @@ impl ReaderWindow {
         inner.marks_ui.close();
         inner.flush_notes();
         inner.save_library();
+        inner.sync_current(None);
         let session = inner.session.get() + 1;
         inner.session.set(session);
 
@@ -657,6 +685,7 @@ impl ReaderWindow {
         inner.search_button.set_visible(true);
         inner.info_button.set_visible(true);
         inner.catalog_button.set_visible(false);
+        inner.sync_button.set_visible(false);
         inner.detail.set_label("");
         inner.progress.clear_marks();
         inner.back_button.set_visible(true);
@@ -672,6 +701,7 @@ impl ReaderWindow {
         reader.open(path, start, password);
         inner.install_panel(format);
         inner.appearance_button.set_visible(true);
+        let seen_at = inner.library.borrow().find(path).map_or(0, |b| b.moved_at);
         inner.current.replace(Some(Current {
             path: path.to_path_buf(),
             reader,
@@ -683,6 +713,9 @@ impl ReaderWindow {
             info: Vec::new(),
             can_mark: true,
             format,
+            seen_at,
+            opened: false,
+            jump: None,
         }));
         inner.load_notes(path, session);
         // Cho người đọc thấy thanh công cụ một lúc rồi mới ẩn.
@@ -793,7 +826,9 @@ impl Inner {
 
     /// Đóng sách đang đọc và hiện lưới thư viện.
     fn show_library(&self) {
+        self.sync_current(None);
         self.catalog_button.set_visible(true);
+        self.sync_button.set_visible(true);
         self.marks_ui.close();
         self.flush_notes();
         self.session.set(self.session.get() + 1);
@@ -841,14 +876,16 @@ impl Inner {
             };
             let entry = library.open_entry(&book, opened_at);
             entry.toggle_bookmark(location, label);
+            entry.marked_at = unix_now();
             entry.bookmarks.clone()
         };
         self.sidebar.set_bookmarks(&marks);
         self.save_library();
+        self.sync_current(None);
     }
 
     fn relocated(self: &Rc<Self>, book: &Path, location: Location, fraction: f64, chapter: Option<String>) {
-        {
+        let (first, jump) = {
             let mut current = self.current.borrow_mut();
             let Some(current) = current.as_mut().filter(|c| c.path == book) else {
                 return;
@@ -860,13 +897,23 @@ impl Inner {
             };
             current.at = Some((location.clone(), label));
             current.chapter = chapter;
-        }
+            let first = !std::mem::replace(&mut current.opened, true);
+            (first, current.jump.take().map(|to| (current.reader.clone(), to)))
+        };
         self.progress.set_value(fraction);
         self.percent.set_label(&format!("{:.0}%", fraction * 100.0));
+        // Sắp nhảy tới chỗ của máy khác thì chưa ghi chỗ cũ lại.
+        if let Some((reader, to)) = jump {
+            return reader.go_to(&to);
+        }
         {
             let mut library = self.library.borrow_mut();
             let opened_at = library.find(book).map_or(0, |b| b.opened_at);
             let entry = library.open_entry(book, opened_at);
+            // Lần báo đầu chỉ là chỗ mở lại, không phải người đọc vừa lật tới.
+            if !first && entry.location.as_ref() != Some(&location) {
+                entry.moved_at = unix_now();
+            }
             entry.location = Some(location);
             entry.fraction = fraction;
         }
@@ -875,6 +922,7 @@ impl Inner {
             glib::timeout_add_local_once(Duration::from_secs(1), move || {
                 if inner.save_pending.get() {
                     inner.save_library();
+                    inner.sync_current(None);
                 }
             });
         }
@@ -1132,6 +1180,7 @@ impl Inner {
                         current.notes = notes.map(|notes| (id, notes));
                     }
                     inner.show_notes(true);
+                    inner.sync_on_open();
                     if let Some(warning) = warning {
                         inner.alert("Ghi chú", &warning);
                     }
@@ -1262,6 +1311,7 @@ impl Inner {
         match result {
             Ok(()) => {
                 let _ = self.note_keeper.borrow_mut().retry(&self.store);
+                self.sync_current(None);
             }
             Err(e) if !self.save_alert.replace(true) => {
                 let dialog = adw::AlertDialog::new(
@@ -1321,6 +1371,125 @@ impl Inner {
                 }
             });
         }
+    }
+
+    fn build_sync_menu(self: &Rc<Self>, content: &gtk::Box) {
+        let status = gtk::Label::builder().xalign(0.0).wrap(true).max_width_chars(34).build();
+        let choose = gtk::Button::with_label("Chọn thư mục…");
+        let off = gtk::Button::with_label("Tắt đồng bộ");
+        content.append(&status);
+        content.append(&choose);
+        content.append(&off);
+        let weak = Rc::downgrade(self);
+        let (label, stop) = (status.clone(), off.clone());
+        let refresh: Rc<dyn Fn()> = Rc::new(move || {
+            let dir = weak.upgrade().and_then(|i| i.settings.borrow().sync_dir.clone());
+            label.set_label(&match &dir {
+                Some(dir) => format!("Đang đồng bộ qua:\n{}", dir.display()),
+                None => "Chọn một thư mục có ở cả hai máy (Drive, Syncthing, USB…). Ghi chú, chỗ đang đọc và đánh dấu trang được gộp qua đó.".to_string(),
+            });
+            stop.set_visible(dir.is_some());
+        });
+        refresh();
+        let weak = Rc::downgrade(self);
+        let again = refresh.clone();
+        off.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.settings.borrow_mut().sync_dir = None;
+                inner.save_settings();
+                again();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        choose.connect_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else { return };
+            inner.sync_button.popdown();
+            let dialog = gtk::FileDialog::builder().title("Thư mục đồng bộ").build();
+            let (weak, again) = (Rc::downgrade(&inner), refresh.clone());
+            dialog.select_folder(Some(&inner.window), gio::Cancellable::NONE, move |result| {
+                let Some(path) = result.ok().and_then(|file| file.path()) else { return };
+                if let Some(inner) = weak.upgrade() {
+                    inner.settings.borrow_mut().sync_dir = Some(path);
+                    inner.save_settings();
+                    again();
+                }
+            });
+        });
+    }
+
+    /// Vừa mở sách: lấy phần của máy khác, và tới chỗ họ đọc nếu mới hơn.
+    fn sync_on_open(&self) {
+        let Some(seen_at) = self.current.borrow().as_ref().map(|c| c.seen_at) else { return };
+        let Some(place) = self.sync_current(Some(seen_at)).filter(|p| p.at > seen_at) else { return };
+        let jump = {
+            let mut current = self.current.borrow_mut();
+            let Some(current) = current.as_mut() else { return };
+            let here = current.at.as_ref().map(|(location, _)| location);
+            if here == Some(&place.location) {
+                return;
+            }
+            if current.opened {
+                Some(current.reader.clone())
+            } else {
+                current.jump = Some(place.location.clone());
+                None
+            }
+        };
+        if let Some(reader) = jump {
+            reader.go_to(&place.location);
+        }
+    }
+
+    /// Gộp sách đang mở với thư mục đồng bộ, trả chỗ đọc mới nhất. `at` đè thời điểm
+    /// của chỗ đọc máy này (lúc mới mở, sách chưa được lật).
+    fn sync_current(&self, at: Option<u64>) -> Option<Place> {
+        let dir = self.settings.borrow().sync_dir.clone()?;
+        let (path, id, notes) = self.current.borrow().as_ref().and_then(|c| {
+            let (id, notes) = c.notes.clone()?;
+            Some((c.path.clone(), id, notes))
+        })?;
+        let entry = self.library.borrow().find(&path).cloned().unwrap_or_default();
+        let place = entry.location.clone().map(|location| Place {
+            location,
+            fraction: entry.fraction,
+            at: at.unwrap_or(entry.moved_at),
+        });
+        let mine = Shared {
+            notes: notes.clone(),
+            place: place.filter(|p| p.at > 0),
+            bookmarks: (entry.marked_at > 0)
+                .then(|| Marked { items: entry.bookmarks.clone(), at: entry.marked_at }),
+        };
+        let merged = match exchange(&dir, &id, mine) {
+            Ok(merged) => merged,
+            Err(e) => {
+                if !self.sync_alert.replace(true) {
+                    self.alert("Không đồng bộ được", &format!("{}\n{e}", dir.display()));
+                }
+                return None;
+            }
+        };
+        self.sync_alert.set(false);
+        if merged.notes != notes {
+            if let Some((_, mine)) = self.current.borrow_mut().as_mut().and_then(|c| c.notes.as_mut()) {
+                *mine = merged.notes.clone();
+            }
+            if let Err(e) = self.note_keeper.borrow_mut().save(&self.store, &id, &merged.notes) {
+                eprintln!("Không lưu được ghi chú đã đồng bộ: {e}");
+            }
+            self.show_notes(true);
+        }
+        if let Some(theirs) = merged.bookmarks.filter(|m| m.at > entry.marked_at) {
+            {
+                let mut library = self.library.borrow_mut();
+                let entry = library.open_entry(&path, entry.opened_at);
+                entry.bookmarks = theirs.items.clone();
+                entry.marked_at = theirs.at;
+            }
+            self.sidebar.set_bookmarks(&theirs.items);
+            self.save_library();
+        }
+        merged.place
     }
 
     fn save_settings(&self) {

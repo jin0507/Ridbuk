@@ -135,12 +135,15 @@ const search = async query => {
     done()
 }
 
-// Chữ đang hiện trên màn hình.
+// Chữ đang hiện trên màn hình. Sách bố cục cố định không báo khoảng đang hiện,
+// nên lấy cả trang đang mở.
 const pageText = () => {
     const range = view?.lastLocation?.range
-    if (!range) return send({ type: 'text', text: '' })
-    const doc = range.startContainer.ownerDocument
-    send({ type: 'text', text: textOf(doc, range.cloneContents()).all })
+    const parts = range
+        ? [textOf(range.startContainer.ownerDocument, range.cloneContents()).all]
+        : (view?.renderer?.getContents() ?? []).filter(x => x.doc?.body).map(x => textOf(x.doc).all)
+    // Không trả giá trị: WebKit không nhận kết quả của `postMessage`.
+    send({ type: 'text', text: parts.join('\n') })
 }
 
 const printChapter = () => {

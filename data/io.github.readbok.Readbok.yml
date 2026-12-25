@@ -53,6 +53,7 @@ modules:
       - cargo build --release
       - install -Dm755 target/release/readbok /app/bin/readbok
       - install -Dm644 data/io.github.readbok.Readbok.desktop /app/share/applications/io.github.readbok.Readbok.desktop
+      - install -Dm644 data/icons/io.github.readbok.Readbok.svg /app/share/icons/hicolor/scalable/apps/io.github.readbok.Readbok.svg
     sources:
       - type: dir
         path: ..

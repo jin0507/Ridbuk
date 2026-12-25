@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d6e5fd"/>
+      <stop offset="1" stop-color="#a3c1f6"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#bg)"/>
+  <!-- bóng dưới sách, để trang trắng nổi trên nền nhạt -->
+  <g fill="#3d66b8" opacity="0.22" transform="translate(0 3.5)">
+    <path d="M61.5 39C52 30.5 36 29.5 22 34V91C36 87 52 88 61.5 96Z"/>
+    <path d="M66.5 39C76 30.5 92 29.5 106 34V91C92 87 76 88 66.5 96Z"/>
+  </g>
+  <g fill="#ffffff">
+    <path d="M61.5 39C52 30.5 36 29.5 22 34V91C36 87 52 88 61.5 96Z"/>
+    <path d="M66.5 39C76 30.5 92 29.5 106 34V91C92 87 76 88 66.5 96Z"/>
+  </g>
+  <!-- dải đánh dấu trang -->
+  <path d="M82 31.6H94V62L88 56.5L82 62Z" fill="#3d6fd6"/>
+</svg>

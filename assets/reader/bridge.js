@@ -147,7 +147,7 @@ const printChapter = () => {
     const doc = view?.renderer?.getContents()[0]?.doc
     if (!doc?.body) return
     const text = textOf(doc).all.split('\n').map(line => line.replace(/\s+/g, ' ').trim())
-        .filter(Boolean).join('\n')
+        .filter(Boolean).join('\n\n')
     send({ type: 'printText', text })
 }
 

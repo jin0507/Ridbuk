@@ -9,16 +9,20 @@ use gtk4 as gtk;
 
 use crate::reader::Format;
 use crate::store::Settings;
-use crate::theme::{Appearance, Palette, PdfLayout, PdfZoom, Preset, ReadingMode, Rgb, Theme, palette};
+use crate::theme::{Appearance, Palette, PdfLayout, PdfZoom, Preset, ReadingMode, Rgb, Theme, dim_opacity, palette};
 
 /// CSS cho cửa sổ và thanh công cụ, để cùng màu với trang sách.
 pub fn theme_css(p: &Palette) -> String {
     format!(
         "window.ridbuk, window.ridbuk headerbar, window.ridbuk .bottom-bar, window.ridbuk .book-sidebar {{ background-color: {}; color: {}; }}\n\
          window.ridbuk .book-sidebar list {{ background-color: transparent; }}\n\
-         window.ridbuk .book-sidebar .card button, window.ridbuk .book-sidebar list button {{ font-weight: normal; }}",
+         window.ridbuk .book-sidebar .card button, window.ridbuk .book-sidebar list button {{ font-weight: normal; }}\n\
+         window.ridbuk .book-sidebar list button.current-chapter {{ font-weight: bold; background-color: alpha(currentColor, 0.12); }}\n\
+         window.ridbuk headerbar button.bookmark:checked {{ background-color: @accent_bg_color; color: @accent_fg_color; }}\n\
+         window.ridbuk .dim-label, window.ridbuk headerbar .subtitle {{ opacity: {}; }}",
         p.bg.hex(),
-        p.fg.hex()
+        p.fg.hex(),
+        dim_opacity(p)
     )
 }
 

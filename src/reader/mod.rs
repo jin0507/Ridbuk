@@ -42,7 +42,7 @@ impl OpenError {
     pub fn message(&self) -> String {
         match self {
             OpenError::NotFound => "Không tìm thấy file.".into(),
-            OpenError::Unsupported => "Chỉ đọc được file EPUB và PDF.".into(),
+            OpenError::Unsupported => "Chỉ đọc được file EPUB, PDF, MOBI, AZW3, FB2 và CBZ.".into(),
             OpenError::Damaged(why) => format!("File bị hỏng, không mở được ({why})."),
             OpenError::Drm => "Sách có khóa bản quyền (DRM), chưa hỗ trợ.".into(),
             OpenError::WrongPassword => "Sai mật khẩu.".into(),
@@ -55,6 +55,23 @@ pub struct TocEntry {
     pub label: String,
     pub target: Location,
     pub children: Vec<TocEntry>,
+}
+
+/// Mục lục đang đọc, tính theo thứ tự trong danh sách đã trải phẳng.
+/// PDF: mục cuối cùng bắt đầu không sau trang này. EPUB: mục trùng tên chương.
+pub fn current_entry(toc: &[TocEntry], at: &Location, chapter: Option<&str>) -> Option<usize> {
+    fn flatten<'a>(items: &'a [TocEntry], out: &mut Vec<&'a TocEntry>) {
+        for item in items {
+            out.push(item);
+            flatten(&item.children, out);
+        }
+    }
+    let mut flat = Vec::new();
+    flatten(toc, &mut flat);
+    match at {
+        Location::Pdf(page) => flat.iter().rposition(|e| matches!(e.target, Location::Pdf(p) if p <= *page)),
+        Location::Epub(_) => flat.iter().position(|e| Some(e.label.trim()) == chapter),
+    }
 }
 
 /// Một chỗ tìm thấy.
@@ -361,5 +378,27 @@ mod tests {
     fn other_encryption_is_drm() {
         let (_d, p) = file("a.epub", &epub(Some("http://www.w3.org/2001/04/xmlenc#aes128-cbc")));
         assert_eq!(inspect(&p), Err(OpenError::Drm));
+    }
+}
+
+#[cfg(test)]
+mod toc_tests {
+    use super::*;
+
+    fn item(label: &str, page: u32, children: Vec<TocEntry>) -> TocEntry {
+        TocEntry { label: label.into(), target: Location::Pdf(page), children }
+    }
+
+    #[test]
+    fn current_entry_is_found_by_page_or_chapter() {
+        let toc = [item("Một", 0, vec![item("Một.a", 3, vec![])]), item("Hai", 7, vec![])];
+        // Số thứ tự tính theo danh sách đã trải phẳng.
+        assert_eq!(current_entry(&toc, &Location::Pdf(0), None), Some(0));
+        assert_eq!(current_entry(&toc, &Location::Pdf(5), None), Some(1));
+        assert_eq!(current_entry(&toc, &Location::Pdf(20), None), Some(2));
+        let cfi = Location::Epub("x".into());
+        assert_eq!(current_entry(&toc, &cfi, Some("Hai")), Some(2));
+        assert_eq!(current_entry(&toc, &cfi, Some("không có")), None);
+        assert_eq!(current_entry(&toc, &cfi, None), None);
     }
 }

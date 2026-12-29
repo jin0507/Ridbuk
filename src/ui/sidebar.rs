@@ -9,7 +9,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 
 use crate::notes::{Anchor, Highlight, Notes};
-use crate::reader::{Hit, Location, TocEntry};
+use crate::reader::{Hit, Location, TocEntry, current_entry};
 use crate::store::Bookmark;
 use crate::ui::selection::symbol;
 
@@ -134,6 +134,10 @@ pub struct Sidebar {
     hits: gtk::ListBox,
     on_hit: OnHit,
     contents: gtk::ListBox,
+    /// Mục lục và nút của từng mục (trải phẳng), để tô mục đang đọc.
+    toc: RefCell<Vec<TocEntry>>,
+    toc_buttons: RefCell<Vec<gtk::Button>>,
+    pages: adw::ViewStack,
     bookmarks: gtk::ListBox,
     notes: Rc<NoteList>,
     on_go: OnLocation,
@@ -215,7 +219,6 @@ impl Sidebar {
                 .build()
         };
         let notes_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        notes_page.append(&scrolled(notes.groups.upcast_ref()));
         let transfer: OnTransfer = Rc::default();
         let choices = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let menu = gtk::Popover::builder().child(&choices).build();
@@ -249,7 +252,9 @@ impl Sidebar {
         let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         tools.append(&notes.search);
         tools.append(&more);
+        tools.set_margin_top(2);
         notes_page.append(&tools);
+        notes_page.append(&scrolled(notes.groups.upcast_ref()));
 
         let pages = adw::ViewStack::new();
         pages.set_vexpand(true);
@@ -291,6 +296,11 @@ impl Sidebar {
         found.set_visible(false);
         found.append(&status);
         found.append(&scrolled(hits.upcast_ref()));
+        // Tab "Ghi chú" có ô lọc riêng: giấu ô tìm trong sách để khỏi nhầm hai ô.
+        let entry_for_tabs = search.clone();
+        pages.connect_visible_child_name_notify(move |pages| {
+            entry_for_tabs.set_visible(pages.visible_child_name().as_deref() != Some("notes"));
+        });
         // Đang có chữ trong ô tìm thì danh sách kết quả thay chỗ ba tab.
         let tabs = gtk::Box::new(gtk::Orientation::Vertical, 0);
         tabs.append(&pages);
@@ -319,6 +329,9 @@ impl Sidebar {
             hits,
             on_hit,
             contents,
+            toc: RefCell::default(),
+            toc_buttons: RefCell::default(),
+            pages,
             bookmarks,
             notes,
             transfer,
@@ -336,6 +349,7 @@ impl Sidebar {
     }
 
     pub fn focus_search(&self) {
+        self.pages.set_visible_child_name("toc");
         self.search.grab_focus();
     }
 
@@ -389,7 +403,20 @@ impl Sidebar {
 
     pub fn set_contents(&self, toc: &[TocEntry]) {
         clear(&self.contents);
+        self.toc_buttons.borrow_mut().clear();
+        self.toc.replace(toc.to_vec());
         self.add_contents(toc, 0);
+    }
+
+    pub fn set_current(&self, at: &Location, chapter: Option<&str>) {
+        let now = current_entry(&self.toc.borrow(), at, chapter);
+        for (i, button) in self.toc_buttons.borrow().iter().enumerate() {
+            if Some(i) == now {
+                button.add_css_class("current-chapter");
+            } else {
+                button.remove_css_class("current-chapter");
+            }
+        }
     }
 
     fn add_contents(&self, toc: &[TocEntry], depth: i32) {
@@ -398,6 +425,7 @@ impl Sidebar {
             let (go, target) = (self.on_go.clone(), item.target.clone());
             button.connect_clicked(move |_| go(target.clone()));
             self.contents.append(&button);
+            self.toc_buttons.borrow_mut().push(button);
             self.add_contents(&item.children, depth + 1);
         }
     }

@@ -81,7 +81,7 @@ struct Inner {
     shelf: LibraryView,
     back_button: gtk::Button,
     contents_button: gtk::ToggleButton,
-    bookmark_button: gtk::Button,
+    bookmark_button: gtk::ToggleButton,
     bottom: gtk::Box,
     progress: gtk::Scale,
     percent: gtk::Label,
@@ -97,6 +97,9 @@ struct Inner {
     /// Tăng mỗi lần mở sách, để sự kiện của sách cũ bị bỏ qua.
     session: Cell<u64>,
     save_pending: Cell<bool>,
+    toasts: adw::ToastOverlay,
+    /// Nút "Hoàn tác" gắn với sách đang đọc: đóng sách thì bỏ.
+    book_toasts: RefCell<Vec<adw::Toast>>,
     /// Tự trỏ tới mình, cho việc chạy nền.
     this: RefCell<Option<std::rc::Weak<Inner>>>,
 }
@@ -128,8 +131,9 @@ impl ReaderWindow {
             .visible(false)
             .build();
         header.pack_end(&appearance_button);
-        let bookmark_button = gtk::Button::from_icon_name("user-bookmarks-symbolic");
+        let bookmark_button = gtk::ToggleButton::builder().icon_name("user-bookmarks-symbolic").build();
         bookmark_button.set_tooltip_text(Some("Đánh dấu trang này"));
+        bookmark_button.add_css_class("bookmark");
         bookmark_button.set_visible(false);
         header.pack_end(&bookmark_button);
         let search_button = gtk::Button::from_icon_name("system-search-symbolic");
@@ -272,13 +276,16 @@ impl ReaderWindow {
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&stack));
         toolbar.add_bottom_bar(&footer);
+        // Bọc cả cửa sổ: thanh dưới nổi đè lên trang, thông báo phải nằm trên nó.
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&toolbar));
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Ridbuk")
             .default_width(1000)
             .default_height(720)
-            .content(&toolbar)
+            .content(&toasts)
             .build();
         window.add_css_class("ridbuk");
         let colours = gtk::CssProvider::new();
@@ -335,6 +342,8 @@ impl ReaderWindow {
             current: RefCell::new(None),
             session: Cell::new(0),
             save_pending: Cell::new(false),
+            toasts,
+            book_toasts: RefCell::default(),
             this: RefCell::default(),
         });
         inner.this.replace(Some(Rc::downgrade(&inner)));
@@ -392,6 +401,8 @@ impl ReaderWindow {
             if let Some((location, label)) = at {
                 inner.toggle_bookmark(&location, &label);
             }
+            // Nút bật tắt tự đổi khi bấm: đặt lại theo đúng thư viện.
+            inner.update_bookmark_button();
         });
 
         let weak = Rc::downgrade(inner);
@@ -540,6 +551,20 @@ impl ReaderWindow {
             if panel_open || inner.marks_ui.is_open() || inner.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
+            let focus = gtk::prelude::GtkWindowExt::focus(&inner.window);
+            if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab)
+                && inner.reader().is_some()
+                && focus.as_ref().is_none_or(|w| w == &inner.holder || w.is_ancestor(&inner.holder))
+            {
+                inner.focus_toolbar();
+                return glib::Propagation::Stop;
+            }
+            if key == gdk::Key::Escape && inner.keyboard_in_bars() {
+                gtk::prelude::GtkWindowExt::set_focus(&inner.window, gtk::Widget::NONE);
+                inner.pointer_y.set(None);
+                inner.update_bars();
+                return glib::Propagation::Stop;
+            }
             match key {
                 gdk::Key::F11 => inner.window.set_fullscreened(!inner.window.is_fullscreen()),
                 gdk::Key::Escape if inner.window.is_fullscreen() => inner.window.set_fullscreened(false),
@@ -556,6 +581,20 @@ impl ReaderWindow {
             glib::Propagation::Stop
         });
         inner.window.add_controller(keys);
+
+        // Tiêu điểm bàn phím rời thanh công cụ thì thanh lại được ẩn.
+        let later = |weak: std::rc::Weak<Inner>| {
+            move |_: &adw::ApplicationWindow| {
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.update_bars();
+                    }
+                });
+            }
+        };
+        gtk::prelude::GtkWindowExt::connect_focus_widget_notify(&inner.window, later(Rc::downgrade(inner)));
+        gtk::prelude::GtkWindowExt::connect_focus_visible_notify(&inner.window, later(Rc::downgrade(inner)));
 
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         drop.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -630,8 +669,20 @@ impl ReaderWindow {
 
     /// Gỡ khỏi danh sách; không đụng tới file sách.
     fn remove_book(&self, path: &Path) {
-        self.inner.library.borrow_mut().remove(path);
+        let Some(entry) = self.inner.library.borrow_mut().take(path) else { return };
         self.inner.save_library();
+        let toast = undo_toast(&format!("Đã gỡ \u{201c}{}\u{201d}", entry.title));
+        let weak = Rc::downgrade(&self.inner);
+        toast.connect_button_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else { return };
+            inner.library.borrow_mut().restore(entry.clone());
+            inner.save_library();
+            if inner.current.borrow().is_none() {
+                inner.fill_shelf();
+                inner.stack.set_visible_child_name("library");
+            }
+        });
+        self.inner.toasts.add_toast(toast);
         let this = self.clone();
         // Lưới đang xử lý cú bấm, đợi xong rồi mới dựng lại.
         glib::idle_add_local_once(move || this.inner.show_library());
@@ -652,6 +703,7 @@ impl ReaderWindow {
             Format::Epub => Rc::new(EpubReader::new()),
         };
         inner.marks_ui.close();
+        inner.dismiss_book_toasts();
         inner.flush_notes();
         inner.save_library();
         inner.sync_current(None);
@@ -690,6 +742,7 @@ impl ReaderWindow {
         inner.back_button.set_visible(true);
         inner.contents_button.set_visible(true);
         inner.bookmark_button.set_visible(true);
+        inner.bookmark_button.set_active(false);
         inner.stack.set_visible_child_name("reading");
         inner.bottom.set_visible(true);
         inner.percent.set_label("");
@@ -829,6 +882,7 @@ impl Inner {
         self.catalog_button.set_visible(true);
         self.sync_button.set_visible(true);
         self.marks_ui.close();
+        self.dismiss_book_toasts();
         self.flush_notes();
         self.session.set(self.session.get() + 1);
         self.save_library();
@@ -868,19 +922,83 @@ impl Inner {
         let Some(book) = self.current.borrow().as_ref().map(|c| c.path.clone()) else {
             return;
         };
-        let marks = {
+        let (marks, removed) = {
             let mut library = self.library.borrow_mut();
             let Some(opened_at) = library.find(&book).map(|b| b.opened_at) else {
                 return;
             };
             let entry = library.open_entry(&book, opened_at);
+            let removed = entry.bookmarks.iter().find(|b| b.location == *location).cloned();
             entry.toggle_bookmark(location, label);
-            entry.marked_at = unix_now();
-            entry.bookmarks.clone()
+            entry.stamp_marks(unix_now());
+            (entry.bookmarks.clone(), removed)
         };
         self.sidebar.set_bookmarks(&marks);
+        self.update_bookmark_button();
         self.save_library();
         self.sync_current(None);
+        if let Some(mark) = removed {
+            self.offer_undo("Đã bỏ đánh dấu trang", move |inner| {
+                let marked = inner
+                    .library
+                    .borrow()
+                    .find(&book)
+                    .is_some_and(|b| b.is_bookmarked(&mark.location));
+                if !marked {
+                    inner.toggle_bookmark(&mark.location, &mark.label);
+                }
+            });
+        }
+    }
+
+    fn update_bookmark_button(&self) {
+        let marked = self.current.borrow().as_ref().is_some_and(|c| {
+            c.at.as_ref().is_some_and(|(at, _)| {
+                self.library.borrow().find(&c.path).is_some_and(|b| b.is_bookmarked(at))
+            })
+        });
+        self.bookmark_button.set_active(marked);
+        self.bookmark_button.set_tooltip_text(Some(if marked {
+            "Bỏ đánh dấu trang này"
+        } else {
+            "Đánh dấu trang này"
+        }));
+    }
+
+    /// Thông báo có nút "Hoàn tác", chỉ có tác dụng khi vẫn đang đọc cuốn này.
+    fn offer_undo(&self, title: &str, undo: impl Fn(&Rc<Inner>) + 'static) {
+        let toast = undo_toast(title);
+        let (weak, session) = (self.this.borrow().clone(), self.session.get());
+        toast.connect_button_clicked(move |_| {
+            let inner = weak.as_ref().and_then(std::rc::Weak::upgrade);
+            if let Some(inner) = inner.filter(|i| i.session.get() == session) {
+                undo(&inner);
+            }
+        });
+        self.book_toasts.borrow_mut().push(toast.clone());
+        self.toasts.add_toast(toast);
+    }
+
+    fn dismiss_book_toasts(&self) {
+        for toast in self.book_toasts.take() {
+            toast.dismiss();
+        }
+    }
+
+    /// Đang đi lại trên thanh trên hoặc dưới bằng bàn phím.
+    fn keyboard_in_bars(&self) -> bool {
+        let inside = |w: gtk::Widget| w.is_ancestor(&self.header) || w.is_ancestor(&self.bottom);
+        gtk::prelude::GtkWindowExt::gets_focus_visible(&self.window)
+            && gtk::prelude::GtkWindowExt::focus(&self.window).is_some_and(inside)
+    }
+
+    /// Tab khi đang đọc: hiện thanh công cụ và đưa tiêu điểm vào nút đầu.
+    fn focus_toolbar(&self) {
+        self.toolbar.set_reveal_top_bars(true);
+        self.toolbar.set_reveal_bottom_bars(true);
+        self.back_button.grab_focus();
+        gtk::prelude::GtkWindowExt::set_focus_visible(&self.window, true);
+        self.update_bars();
     }
 
     fn relocated(self: &Rc<Self>, book: &Path, location: Location, fraction: f64, chapter: Option<String>) {
@@ -895,10 +1013,12 @@ impl Inner {
                 (Location::Epub(_), None) => format!("Vị trí {:.0}%", fraction * 100.0),
             };
             current.at = Some((location.clone(), label));
+            self.sidebar.set_current(&location, chapter.as_deref());
             current.chapter = chapter;
             let first = !std::mem::replace(&mut current.opened, true);
             (first, current.jump.take().map(|to| (current.reader.clone(), to)))
         };
+        self.update_bookmark_button();
         self.progress.set_value(fraction);
         self.percent.set_label(&format!("{:.0}%", fraction * 100.0));
         // Sắp nhảy tới chỗ của máy khác thì chưa ghi chỗ cũ lại.
@@ -1106,12 +1226,24 @@ impl Inner {
             lines.push(("Dung lượng".to_string(), size));
         }
         lines.push(("Đường dẫn".to_string(), path.display().to_string()));
-        let body = lines
-            .iter()
-            .map(|(name, value)| format!("{name}: {value}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let dialog = adw::AlertDialog::new(Some("Thông tin sách"), Some(&body));
+        // Nhãn và giá trị thành hai cột canh trái, dễ dò hơn một khối canh giữa.
+        let table = gtk::Grid::builder().row_spacing(6).column_spacing(12).build();
+        for (row, (name, value)) in (0..).zip(&lines) {
+            let name = gtk::Label::builder().label(name.as_str()).xalign(0.0).yalign(0.0).build();
+            name.add_css_class("dim-label");
+            let value = gtk::Label::builder()
+                .label(value.as_str())
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .max_width_chars(30)
+                .hexpand(true)
+                .build();
+            table.attach(&name, 0, row, 1, 1);
+            table.attach(&value, 1, row, 1, 1);
+        }
+        let dialog = adw::AlertDialog::new(Some("Thông tin sách"), None);
+        dialog.set_extra_child(Some(&table));
         dialog.add_response("ok", "Đóng");
         let pdf = self.current.borrow().as_ref().is_some_and(|c| c.format == Format::Pdf);
         dialog.add_response("print", if pdf { "In…" } else { "In chương này…" });
@@ -1142,6 +1274,7 @@ impl Inner {
         self.toolbar.set_extend_content_to_top_edge(autohide);
         self.toolbar.set_extend_content_to_bottom_edge(autohide);
         let pinned = !autohide
+            || self.keyboard_in_bars()
             || self.marks_ui.is_open()
             || self.appearance_button.popover().is_some_and(|p| p.is_visible());
         let show = bars_visible(self.pointer_y.get(), f64::from(self.window.height()), pinned);
@@ -1280,9 +1413,21 @@ impl Inner {
             }
             MarkAction::Delete(id) => {
                 self.marks_ui.close();
-                self.edit_notes(|n| n.remove(id));
+                let gone = self.edit_notes(|n| {
+                    let item = n.get(id).cloned();
+                    n.remove(id);
+                    item
+                });
                 self.show_notes(true);
                 self.save_notes_now();
+                if let Some(item) = gone.flatten() {
+                    self.offer_undo("Đã xóa đánh dấu", move |inner| {
+                        if inner.edit_notes(|n| n.restore(item.clone())).is_some() {
+                            inner.show_notes(true);
+                            inner.save_notes_now();
+                        }
+                    });
+                }
             }
             MarkAction::Closed => {
                 if self.notes_pending.get() {
@@ -1489,6 +1634,7 @@ impl Inner {
                 entry.marked_at = theirs.at;
             }
             self.sidebar.set_bookmarks(&theirs.items);
+            self.update_bookmark_button();
             self.save_library();
         }
         merged.place
@@ -1510,6 +1656,15 @@ impl Inner {
         dialog.add_response("ok", "Đóng");
         dialog.present(Some(&self.window));
     }
+}
+
+fn undo_toast(title: &str) -> adw::Toast {
+    let toast = adw::Toast::new(title);
+    // Tên sách có thể chứa `&` hay `<`.
+    toast.set_use_markup(false);
+    toast.set_button_label(Some("Hoàn tác"));
+    toast.set_timeout(8);
+    toast
 }
 
 fn open_in_browser(window: &adw::ApplicationWindow, url: &str) {

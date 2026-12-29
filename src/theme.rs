@@ -99,6 +99,25 @@ fn scale(c: Rgb, k: f64) -> Rgb {
     mix(Rgb(0, 0, 0), c, k)
 }
 
+/// Tỉ lệ tương phản theo WCAG, 1..=21.
+fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let linear = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let light = |c: Rgb| 0.2126 * linear(c.0) + 0.7152 * linear(c.1) + 0.0722 * linear(c.2);
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Độ đậm của chữ phụ: mờ nhất có thể mà vẫn đạt 4,5:1 trên màu giấy đang dùng.
+pub fn dim_opacity(p: &Palette) -> f64 {
+    (60..100)
+        .map(|percent| f64::from(percent) / 100.0)
+        .find(|&alpha| contrast(mix(p.bg, p.fg, alpha), p.bg) >= 4.6)
+        .unwrap_or(1.0)
+}
+
 /// Độ chói 0..=1.
 fn luminance(r: u8, g: u8, b: u8) -> f64 {
     (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
@@ -451,5 +470,18 @@ mod tests {
         let dark = Appearance { theme: Theme::from_preset(Preset::Dark), ..Appearance::default() };
         assert!(epub_css(&dark).contains("::selection"));
         assert!(!epub_css(&Appearance::default()).contains("::selection"));
+    }
+
+    #[test]
+    fn dimmed_text_stays_readable_on_every_paper() {
+        for preset in [Preset::White, Preset::Yellow, Preset::Sepia, Preset::Dark] {
+            let p = palette(&Theme::from_preset(preset));
+            let shown = mix(p.bg, p.fg, dim_opacity(&p));
+            assert!(contrast(shown, p.bg) >= 4.5, "{preset:?}: {}", contrast(shown, p.bg));
+            assert!(dim_opacity(&p) < 1.0);
+        }
+        // Màu tự chọn quá nhạt thì không làm mờ thêm.
+        let faint = Palette { bg: Rgb(255, 255, 255), fg: Rgb(200, 200, 200), dark: false };
+        assert_eq!(dim_opacity(&faint), 1.0);
     }
 }

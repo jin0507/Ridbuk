@@ -194,6 +194,20 @@ impl Notes {
         }
     }
 
+    /// Hoàn tác việc xóa. Đóng dấu mới hơn dấu xóa, để đồng bộ không xóa lại.
+    pub fn restore(&mut self, mut item: Highlight) {
+        if self.items.iter().any(|h| h.anchor == item.anchor) {
+            return;
+        }
+        let deleted = self.removed.iter().filter(|r| r.anchor == item.anchor).map(|r| r.at).max();
+        self.removed.retain(|r| r.anchor != item.anchor);
+        item.updated_at = now().max(deleted.map_or(0, |at| at.saturating_add(1)));
+        if self.get(item.id).is_some() {
+            item.id = self.next_id();
+        }
+        self.items.push(item);
+    }
+
     /// Gộp bản của máy khác: cùng một đoạn thì lần sửa (hay xóa) mới hơn thắng.
     pub fn sync(&mut self, other: &Notes) {
         for gone in &other.removed {
@@ -453,5 +467,21 @@ mod tests {
         other.note = Some("khác".into());
         assert_eq!(notes.merge(vec![other]), 0);
         assert_eq!(notes.items.len(), 1);
+    }
+
+    #[test]
+    fn a_restored_highlight_survives_sync_with_its_deletion() {
+        let mut n = Notes::default();
+        let id = add(&mut n, "a");
+        let gone = n.get(id).unwrap().clone();
+        n.remove(id);
+        let deleted = n.clone();
+        n.restore(gone.clone());
+        n.sync(&deleted);
+        assert_eq!(n.items.len(), 1);
+        assert_eq!((n.items[0].id, n.items[0].text.as_str()), (id, "a"));
+        assert!(n.removed.is_empty());
+        n.restore(gone);
+        assert_eq!(n.items.len(), 1);
     }
 }

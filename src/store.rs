@@ -53,6 +53,15 @@ impl BookEntry {
         }
         added
     }
+
+    pub fn is_bookmarked(&self, location: &Location) -> bool {
+        self.bookmarks.iter().any(|b| b.location == *location)
+    }
+
+    /// Luôn mới hơn lần trước, kể cả khi hoàn tác trong cùng một giây, để đồng bộ nhận ra.
+    pub fn stamp_marks(&mut self, now: u64) {
+        self.marked_at = now.max(self.marked_at.saturating_add(1));
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -79,9 +88,24 @@ impl Library {
         let path = key(path);
         self.books.iter().find(|b| b.path == path)
     }
-    pub fn remove(&mut self, path: &Path) {
+    /// Gỡ một cuốn và trả nó lại, để còn hoàn tác được.
+    pub fn take(&mut self, path: &Path) -> Option<BookEntry> {
         let path = key(path);
-        self.books.retain(|b| b.path != path);
+        let i = self.books.iter().position(|b| b.path == path)?;
+        Some(self.books.remove(i))
+    }
+    /// Đặt lại cuốn đã gỡ. Nếu sách đã được mở lại thì chỉ lấy lại đánh dấu còn thiếu.
+    pub fn restore(&mut self, entry: BookEntry) {
+        match self.books.iter_mut().find(|b| b.path == entry.path) {
+            Some(now) => {
+                for mark in entry.bookmarks {
+                    if !now.is_bookmarked(&mark.location) {
+                        now.bookmarks.push(mark);
+                    }
+                }
+            }
+            None => self.books.push(entry),
+        }
     }
     /// Sách có tên hoặc tác giả chứa `query`, mới mở trước; không phân biệt hoa thường và dấu.
     pub fn search(&self, query: &str) -> Vec<&BookEntry> {
@@ -425,7 +449,7 @@ mod tests {
         assert_eq!((again.fraction, again.opened_at), (0.5, 2));
         assert_eq!(again.title, "sách của tôi");
         assert_eq!(lib.books.len(), 1);
-        lib.remove(&file);
+        lib.take(&file);
         assert!(lib.books.is_empty());
     }
 
@@ -614,4 +638,34 @@ mod tests {
         assert!(!new.join("library.json").exists());
     }
 
+
+    #[test]
+    fn a_removed_book_can_be_put_back() {
+        let mut lib = Library::default();
+        let path = Path::new("/khong/co/a.pdf");
+        lib.open_entry(path, 1).toggle_bookmark(&Location::Pdf(3), "Trang 4");
+        let gone = lib.take(path).unwrap();
+        assert!(lib.books.is_empty() && lib.take(path).is_none());
+        lib.restore(gone.clone());
+        assert_eq!(lib.books, std::slice::from_ref(&gone));
+        // Mở lại trước khi hoàn tác: giữ bản mới, lấy lại đánh dấu cũ.
+        lib.take(path);
+        lib.open_entry(path, 9);
+        lib.restore(gone);
+        assert_eq!(lib.books.len(), 1);
+        assert_eq!((lib.books[0].opened_at, lib.books[0].bookmarks.len()), (9, 1));
+    }
+
+    #[test]
+    fn every_bookmark_change_gets_a_newer_stamp() {
+        let mut book = BookEntry::default();
+        book.stamp_marks(100);
+        book.stamp_marks(100);
+        assert_eq!(book.marked_at, 101);
+        book.stamp_marks(500);
+        assert_eq!(book.marked_at, 500);
+        assert!(!book.is_bookmarked(&Location::Pdf(1)));
+        book.toggle_bookmark(&Location::Pdf(1), "x");
+        assert!(book.is_bookmarked(&Location::Pdf(1)));
+    }
 }

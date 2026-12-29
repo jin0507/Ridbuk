@@ -29,7 +29,7 @@ impl LibraryView {
         let empty = adw::StatusPage::builder()
             .icon_name("accessories-dictionary-symbolic")
             .title("Chưa mở cuốn nào")
-            .description("Bấm \"Mở sách\" hoặc kéo file EPUB, PDF vào đây.")
+            .description("Bấm \"Mở sách\" hoặc kéo file EPUB, PDF, MOBI, FB2, CBZ vào đây.")
             .build();
         let grid = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -147,20 +147,37 @@ impl LibraryView {
         let remove = gtk::Button::with_label("Gỡ khỏi thư viện");
         remove.add_css_class("flat");
         let menu = gtk::Popover::builder().child(&remove).build();
-        menu.set_parent(&button);
+        // Nút ⋮ trên bìa: thấy được và tới được bằng bàn phím, không chỉ bằng chuột phải.
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("Tùy chọn cho sách")
+            .popover(&menu)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_top(6)
+            .margin_end(6)
+            .build();
+        more.add_css_class("osd");
+        more.add_css_class("circular");
         let (on_remove, path, popup) = (self.on_remove.clone(), book.path.clone(), menu.clone());
         remove.connect_clicked(move |_| {
             popup.popdown();
             on_remove(path.clone());
         });
         let right_click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
-        let popup = menu.clone();
-        right_click.connect_pressed(move |_, _, _, _| popup.popup());
+        let popup = menu.downgrade();
+        right_click.connect_pressed(move |_, _, _, _| {
+            if let Some(menu) = popup.upgrade() {
+                menu.popup();
+            }
+        });
         button.add_controller(right_click);
-        button.connect_destroy(move |_| menu.unparent());
+        let cell = gtk::Overlay::new();
+        cell.set_child(Some(&button));
+        cell.add_overlay(&more);
 
         let child = gtk::FlowBoxChild::new();
-        child.set_child(Some(&button));
+        child.set_child(Some(&cell));
         child.set_focusable(false);
         child
     }
